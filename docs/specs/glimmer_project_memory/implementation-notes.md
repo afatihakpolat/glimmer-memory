@@ -147,6 +147,76 @@ evidence. Board posts below are in `sw_2224a9ab`.
   and did not live-exercise the built `worker-service` bundle — those
   remain the stated limits. No `src/` edits in the gate.
 
+## Chronology — OpenCode completion continuation (2026-12-25, swarm `sw_11e51b9a`)
+
+Continuation of the previous mission (interrupted when a live-install
+sync killed host sessions); tasks 12–16 were done+approved there and
+were not redone. Same isolated environment as above (phase0-home,
+absolute Bun 1.5.0, `BUN_INSTALL` unset), plus the live-verification
+isolation matrix recorded in
+`../../decisions/2026/12/decision_glimmer_opencode_live_verification_20261225.md`
+(alternate verified-free port 37877, isolated `CLAUDE_MEM_DATA_DIR` /
+`GLIMMER_DATA_DIR`, env-only flag, trio-hash bookends, build before
+smoke, no host re-sync). Board posts below are in `sw_11e51b9a`.
+
+- **#3–#5 Planning.** Advisor #3 objected that the worker lifecycle /
+  isolation matrix was unspecified (flag read from the worker process
+  env at start; first starter wins; a flag-ON shared worker would
+  invalidate the flag-OFF rollback) and that the synced host plugin
+  could be stale. Coordinator adopted alternative (a) in #4 and
+  pinned the acceptance detail in contract #5.
+- **#7/#9/#13/#14 Task 19, live smoke.** Approved #14 after
+  verifier changes **R1.1** (the F2 `conflict` response had no saved
+  raw log — fixed by saving `ask-direct-conflict.log` verbatim in
+  the driver dir) and **R1.2** (verdict-table timing parenthetical
+  aligned with §5 mtimes). Evidence:
+  `../../glimmer-live-opencode.md`. Real `opencode run` capture
+  claim `f24d2d39-46f6-4205-b7af-ed2d31cdb735` verified in the
+  isolated Glimmer DB; direct `POST /api/glimmer/ask` answered
+  citing it and checkout claim `6e342112…`; flag-OFF rollback:
+  tools/list 26 tools, `ask_project` absent, `search` present,
+  OFF session `OFF-SMOKE-OK`. Two product defects were found and
+  reported, not fixed: **F1** — in-session asks returned
+  `partial`/`pending_correction` because the 2 s watermark poll
+  (`ask-service.ts:230`, all buffered events at `index.ts:288`)
+  raced the 30 s idle flush; **F2** — repeated ask sessions
+  polluted capture (2 → 23 memories), later yielding `conflict`.
+- **#16/#17 Task 20, F1/F2 fixes + live section-1.** Approved #17.
+  F1: `AskServiceDeps.flushPending` + `flushDeadlineMs` (default
+  120 s) — snapshot, race the injected flush against the deadline,
+  timeout/failure degrades to `partial`/`pending_correction`; legacy
+  watermark kept only when no `flushPending` is injected.
+  Composition wires `accumulator.flushAll('manual')` and awaits
+  only that call's `pendingFlushes`; `GlimmerRuntime.flushPending()`
+  exposed for direct callers. F2: capture ingest drops
+  `ask_project` tool events (`isAskProjectTool`, bare or
+  `mcp__*__ask_project` trailing segment, counter
+  `ask_project_tool`) and the brain loop guards ask-tool events and
+  ask-instruction user prompts (`ask_self_reference`); declarative
+  decision statements pass. Live `section1-live-real.test.ts`:
+  1 pass on real `:4000`/`:8104` — decision
+  `c3263646-48c0-40f0-a14d-e1198f02f769` (PostgreSQL), implementation
+  `f3eb0bf6-edf1-4c9d-97ce-d640abe07c19`, SQLite-selected
+  `3c4c4baf-0d89-449b-9e98-7e3fab0f30e6` superseding it;
+  configured-vs-selected, worktree isolation, merge re-verify,
+  history chain and restart-repeat citation signatures all exact;
+  ask pollution memories 3→3. Evidence:
+  `../../glimmer-live-section1.md`. Open gap (T7): the stale
+  checkout implementation claim stays active post-merge.
+- **#20/#21 Task 21, final gates.** Approved #21. Typecheck
+  (root + viewer) and `npm run build` exit 0; kept bundles
+  `worker-service`/`mcp-server` only, three churn bundles restored
+  (`server-service`, `transcript-watcher`, `worker-dependencies`);
+  dist plugin hash equal to host copy, so no re-sync. Every Glimmer
+  file individually: 41 files, 263 pass / 0 fail / 1,445 expects.
+  Touched suites individually: 24 files, 522 pass / 0 fail /
+  2,154 expects (OpenCode lane 288 as expected). Combined 65 files,
+  785 pass, 3,599 expects. Host bookends identical pre/post (plugin
+  `1EEB165C…`, trio `2FB9E76B…`/`1D3D6F75…`/`A01563B4…`, ports
+  free, GLIMMER key absent). Evidence:
+  `../../glimmer-opencode-completion-gates.md`. Verifier re-ran
+  spot suites and `section1-live-real` independently.
+
 ## Deviations from plan (all disclosed in handoffs)
 
 - Supersede is a follow-up commit, not same-transaction (store
@@ -175,6 +245,23 @@ evidence. Board posts below are in `sw_2224a9ab`.
 - Phase 2 Step A: the shadow decisions side makes 2 calls per event
   (classify + raw capture), so its token/call counts are not
   directly comparable to the generative side's single call.
+- Continuation: the ask flush barrier replaces the watermark poll
+  as the default freshness gate; the legacy 2 s watermark remains
+  only as a fallback for non-composition callers that inject no
+  `flushPending`. This is a behaviour change, not a tuning tweak —
+  pre-fix live-smoke evidence (`glimmer-live-opencode.md` §5) shows
+  the old behaviour.
+- Continuation: `ask_project` traffic is never claim evidence.
+  Ask-instruction user prompts are dropped by the brain loop
+  (`ask_self_reference`), so an ask phrased as a question cannot
+  become a claim; genuine declarative decision statements are
+  unaffected (mixed-batch test).
+- Continuation: the gates build rebuilt `transcript-watcher.cjs`
+  with transitive Glimmer markers but it is a non-delivery entry
+  point, so its refreshed hash was discarded and the bundle
+  restored to HEAD — a recorded judgement call in
+  `../../glimmer-opencode-completion-gates.md` §2.1, not a
+  marker-only rule.
 
 ## Reproducing the gate evidence
 
@@ -209,3 +296,19 @@ npm run build       # exit 0; restore churn bundles per gates §1.1
 ```
 
 Full per-file evidence is in `../../glimmer-phase2a-gates.md`.
+
+Continuation gate commands (same isolated environment; live files
+probe `:4000`/`:8104` first and skip with a reason when down,
+fail loudly when up):
+
+```sh
+bun test tests/glimmer/ask-flush-barrier.test.ts   # 7 pass
+bun test tests/glimmer/ask-pollution.test.ts       # 7 pass
+bun test tests/glimmer/section1-live-real.test.ts  # 1 pass, real endpoints
+npm run typecheck   # root + viewer, exit 0
+npm run build       # exit 0; keep worker-service/mcp-server only
+# every tests/glimmer/*.test.ts and src/services/glimmer/endpoints/*.test.ts
+# individually: 41 files, 263 pass (continuation gates §3)
+```
+
+Full per-file evidence is in `../../glimmer-opencode-completion-gates.md`.

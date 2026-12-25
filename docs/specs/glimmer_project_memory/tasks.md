@@ -5,24 +5,33 @@ Status as of 2026-12-25. All seven Phase 1 implementation tasks are
 `sw_73b57c85`, board #15, #37, #44, #46, #50, #54, #58). All four
 Phase 2 Step A tasks are **done and individually approved** in swarm
 `sw_2224a9ab` (tasks 8–11: #12/#13, #17/#18, #25/#26, #29/#31).
-There are **no open Phase 1 or Phase 2 Step A implementation tasks**.
-The remaining work is the coordinator-requested final integrated
-review and deferred phases. Do not reopen completed tasks except on a
-new verifier finding.
+The OpenCode completion continuation (swarm `sw_11e51b9a`, tasks
+19–21: live smoke, live section-1 with F1/F2 fixes, final gates) is
+also **done and individually approved** (#13/#14, #16/#17, #20/#21).
+There are **no open implementation tasks** in any of the three
+swarms. The remaining work is the coordinator-requested final
+integrated review and deferred phases. Do not reopen completed
+tasks except on a new verifier finding.
 
 ## Open — next acceptance gate
 
 - [ ] **F1. Final integrated review (coordinator to request).** The
-  Phase 1 recount portion is now covered by the Phase 2 Step A gate:
+  Phase 1 recount portion is covered by the Phase 2 Step A gate:
   all 28 Glimmer files run individually green (191 pass / 1045
   expects), including the previously flaky `store-sqlite` (17) and
   `freshness-service` (7), with typecheck (root + viewer) and build
   exit 0 (`../../glimmer-phase2a-gates.md` §1, §3; approved #29/#31).
+  The current-tree recount is the continuation gate in
+  `sw_11e51b9a`: 41 Glimmer files (263 pass / 1,445 expects) + 24
+  touched files (522 pass / 2,154 expects) = 65 files, 785 pass /
+  0 fail, typecheck (root + viewer) and build exit 0
+  (`../../glimmer-opencode-completion-gates.md`; approved #20/#21).
   What remains is the verifier's integrated review of Phase 1 +
-  Phase 2 Step A together. Do not mark either phase finally approved
-  until that review happens. Background: the flake fixes were
-  `@freshness-ask` #61 (approved #63) and `@sqlite-store` #62
-  (total-order `getClaimCurrent`, approved #65, swarm `sw_73b57c85`).
+  Phase 2 Step A + the continuation together. Do not mark any phase
+  finally approved until that review happens. Background: the flake
+  fixes were `@freshness-ask` #61 (approved #63) and `@sqlite-store`
+  #62 (total-order `getClaimCurrent`, approved #65, swarm
+  `sw_73b57c85`).
 
 ## Deferred / known limitations (not Phase 1 blockers)
 
@@ -33,9 +42,13 @@ new verifier finding.
   #17/#28; repair deferred to Phase 5 / Linux re-baseline. The narrowed
   gate (#23) remains binding: touched suites individually baselined,
   `work-product-push-options` outside the waiver unless baselined.
-- [ ] **T3. Guarded live section-1 variant.** Deterministic fakes are
-  the gate and passed; the live-8104 section-1 variant was not run
-  (#57). Optional only.
+- [x] **T3. Guarded live section-1 variant — done in the
+  continuation.** `tests/glimmer/section1-live-real.test.ts` runs
+  the §1 scenario against real `:4000` decisions + `:8104` LLM
+  (no fakes), incl. restart-repeat citation equality and
+  ask-pollution `3→3`; approved #16/#17 in `sw_11e51b9a`. Evidence:
+  `../../glimmer-live-section1.md`. The deterministic
+  `section1-e2e.test.ts` remains the offline gate.
 - [ ] **T4. Phase 2+ scope:** Codex/Claude Code adapters,
   branch-scoped claims, dependency persistence via a `BrainStore`
   dependency-write method, embeddings (Phase 3), PostgreSQL adapter
@@ -58,6 +71,34 @@ new verifier finding.
   `ask_project` requires the Bun worker (else typed `unavailable`);
   dependency registrations do not survive a worker restart;
   `PollWatcher` watches the first resolved checkout only.
+- [ ] **T7. Stale checkout implementation claim post-merge.**
+  Driver-output ingest after a merge did not supersede the
+  pre-merge checkout implementation claim (re-observed in the
+  continuation gates rerun); asks stay correct via the live dive
+  and flag the conflict in `limitations`, but the claim itself
+  stays active. Needs a supersede-on-merge follow-up, not an
+  ask-side workaround. Evidence: `../../glimmer-live-section1.md`
+  §5, `../../glimmer-opencode-completion-gates.md` §6.
+- [ ] **T8. `DependencyStore` fold-in into `contracts`.** The kept
+  `worker-service.cjs` still bundles it as a separate store module;
+  fold-in is pending (gates §6). Until then the frozen-contract
+  boundary in `design.md` does not cover dependency persistence.
+- [ ] **T9. Embeddings backfill + zvec served-shape evidence.**
+  Claims committed while the embeddings endpoint is down are not
+  backfilled; the zvec successful-search response shape is still
+  unobserved live (`zvec_unavailable` skip inside a passing
+  `zvec-live` file, daemon up but no successful search on the temp
+  workspace). History synthesis also occasionally returns
+  `synthesis_fallback` / `partial` while still citing the chain.
+  Evidence: `../../glimmer-opencode-completion-gates.md` §3, §6.
+- [ ] **T10. Commit the uncommitted tree.** All Phase 1, Phase 2
+  Step A, tasks 12–16 and continuation work is uncommitted on
+  `feature/glimmer-project-memory` (HEAD `27351356b`). Commit
+  only to OUR fork (`afatihakpolat/glimmer-memory`); never push
+  upstream or open a PR. The `runtime-visibility` MCP spot suite
+  named in the gates task was not found in the tree and its
+  Phase-1 coverage is not re-proven — re-locate or drop the name
+  before citing it again.
 
 ## Done (evidence links — do not re-do)
 
@@ -86,3 +127,18 @@ new verifier finding.
   `worker-service`/`mcp-server` only, 6 churn paths restored).
   Evidence: `../../glimmer-phase2a-gates.md`,
   `../../glimmer-shadow-phase2a.md`.
+- OpenCode completion continuation, swarm `sw_11e51b9a` (tasks 19–21,
+  all individually approved): live inventory + real `opencode run`
+  smoke + flag-off rollback (task 19, approved #13/#14 after
+  verifier R1.1/R1.2 doc-evidence corrections — evidence:
+  `../../glimmer-live-opencode.md`, capture claim
+  `f24d2d39-46f6-4205-b7af-ed2d31cdb735`; F1/F2 defects found, not
+  fixed, in that task); F1 flush barrier + F2 ask-pollution guards
+  and live section-1 on real `:4000`/`:8104` (task 20, approved
+  #16/#17 — evidence: `../../glimmer-live-section1.md`, claims
+  `c3263646…`/`f3eb0bf6…`/`3c4c4baf…`); final gates (task 21,
+  approved #20/#21 — evidence:
+  `../../glimmer-opencode-completion-gates.md`, 65 files / 785 pass
+  / 0 fail). Live-verification isolation matrix recorded in
+  `../../decisions/2026/12/decision_glimmer_opencode_live_verification_20261225.md`.
+  Final integrated approval still pending F1 above.

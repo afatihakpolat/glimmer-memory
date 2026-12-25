@@ -1,6 +1,6 @@
 # Glimmer shadow-compare — Phase 2 Step A
 
-Generated: 2026-12-25T09:16:14.603Z — by `bun src/services/glimmer/shadow/run.ts`. Report-only: no thresholds, promotion, or production wiring were changed.
+Generated: 2026-12-25T10:09:28.070Z — by `bun src/services/glimmer/shadow/run.ts`. Report-only: no thresholds, promotion, or production wiring were changed.
 
 ## Caveats (read first)
 
@@ -17,13 +17,13 @@ Generated: 2026-12-25T09:16:14.603Z — by `bun src/services/glimmer/shadow/run.
 | Metric | Value |
 |---|---|
 | Events (N) | 28 |
-| Action agreement (decisions vs generative, both ok) | 75.0% (n=4) |
+| Action agreement (decisions vs generative, both ok) | 64.3% (n=28) |
 | Decisions accuracy vs expected | 71.4% (ok n=28, failed 0) |
-| Generative accuracy vs expected | 100.0% (ok n=4, failed 24) |
-| Decisions latency p50 / p95 | 285 ms / 311 ms (n=28) |
-| Generative latency p50 / p95 | 1287 ms / 1871 ms (n=4) |
+| Generative accuracy vs expected | 75.0% (ok n=28, failed 0) |
+| Decisions latency p50 / p95 | 284 ms / 316 ms (n=28) |
+| Generative latency p50 / p95 | 3716 ms / 12583 ms (n=28) |
 | Decisions mean function Jaccard vs expected | 0.533 |
-| Generative mean function Jaccard vs expected | 1.000 |
+| Generative mean function Jaccard vs expected | 0.726 |
 
 ## Endpoints
 
@@ -37,14 +37,14 @@ Generated: 2026-12-25T09:16:14.603Z — by `bun src/services/glimmer/shadow/run.
 | Side | Calls | Successful | Failed | Usage available | Usage unavailable | Input tokens (sum, available only) | Output tokens (sum, available only) |
 |---|---|---|---|---|---|---|---|
 | decisions | 56 (28 classify + 28 raw) | 28 | 0 | 28 | 0 | 27283 | 0 |
-| generative | 28 | 4 | 24 | 4 | 0 | 1233 | 1523 |
+| generative | 28 | 28 | 0 | 28 | 0 | 8889 | 32407 |
 
 ## Latency (successful classifyEvent calls only, runner-measured)
 
 | Side | n | p50 | p95 | mean |
 |---|---|---|---|---|
-| decisions | 28 | 285 ms | 311 ms | 269 ms |
-| generative | 4 | 1287 ms | 1871 ms | 1390 ms |
+| decisions | 28 | 284 ms | 316 ms | 272 ms |
+| generative | 28 | 3716 ms | 12583 ms | 5044 ms |
 
 ## Confusion matrices
 
@@ -64,21 +64,21 @@ Rows with a failed side are excluded from the relevant matrix (counts below sum 
 
 | expected \ generative | IGNORE | ACCUMULATE | PROCESS | INVESTIGATE | total |
 |---|---|---|---|---|---|
-| IGNORE | 2 | 0 | 0 | 0 | 2 |
-| ACCUMULATE | 0 | 1 | 0 | 0 | 1 |
-| PROCESS | 0 | 0 | 1 | 0 | 1 |
-| INVESTIGATE | 0 | 0 | 0 | 0 | 0 |
-| total | 2 | 1 | 1 | 0 | 4 |
+| IGNORE | 3 | 0 | 0 | 0 | 3 |
+| ACCUMULATE | 1 | 3 | 1 | 2 | 7 |
+| PROCESS | 1 | 0 | 12 | 2 | 15 |
+| INVESTIGATE | 0 | 0 | 0 | 3 | 3 |
+| total | 5 | 3 | 13 | 7 | 28 |
 
 ### Decisions vs generative
 
 | decisions \ generative | IGNORE | ACCUMULATE | PROCESS | INVESTIGATE | total |
 |---|---|---|---|---|---|
 | IGNORE | 2 | 0 | 0 | 0 | 2 |
-| ACCUMULATE | 0 | 0 | 0 | 0 | 0 |
-| PROCESS | 0 | 1 | 1 | 0 | 2 |
-| INVESTIGATE | 0 | 0 | 0 | 0 | 0 |
-| total | 2 | 1 | 1 | 0 | 4 |
+| ACCUMULATE | 2 | 2 | 0 | 0 | 4 |
+| PROCESS | 1 | 1 | 13 | 6 | 21 |
+| INVESTIGATE | 0 | 0 | 0 | 1 | 1 |
+| total | 5 | 3 | 13 | 7 | 28 |
 
 ## Functions
 
@@ -87,7 +87,7 @@ Agreement = predicted membership matches expected membership for that function, 
 | Side | Mean Jaccard | decision agreement (pred/exp) | correction agreement (pred/exp) | failure agreement (pred/exp) |
 |---|---|---|---|---|
 | decisions | 0.533 | 71.4% (12/10) | 100.0% (5/5) | 96.4% (4/3) |
-| generative | 1.000 | 100.0% (1/1) | 100.0% (0/0) | 100.0% (0/0) |
+| generative | 0.726 | 82.1% (7/10) | 100.0% (5/5) | 100.0% (3/3) |
 
 ## explicit_correction raw probability by group (decisions only)
 
@@ -109,40 +109,40 @@ Agreement = predicted membership matches expected membership for that function, 
 | Side | Failures | By code |
 |---|---|---|
 | decisions | 0 | — |
-| generative | 24 | null_content: 24 |
+| generative | 0 | — |
 
 ## Per-event results
 
 | id | group | expected | decisions | decisions latency | generative | generative latency | explicit_correction | agree |
 |---|---|---|---|---|---|---|---|---|
-| shadow-01 | explicit_correction | PROCESS [correction,decision] | PROCESS [decision,requirement,constraint,preference,implementation,correction,proposal] | 314 ms | ERROR (null_content) | 2008 ms | 0.990 | n/a |
-| shadow-02 | explicit_correction | PROCESS [correction,decision] | PROCESS [requirement,correction,failure] | 291 ms | ERROR (null_content) | 1877 ms | 0.989 | n/a |
-| shadow-03 | explicit_correction | PROCESS [correction,decision] | PROCESS [decision,requirement,constraint,preference,correction] | 292 ms | ERROR (null_content) | 1837 ms | 0.987 | n/a |
-| shadow-04 | explicit_correction | PROCESS [correction,requirement] | PROCESS [decision,requirement,constraint,correction] | 201 ms | ERROR (null_content) | 1972 ms | 0.975 | n/a |
-| shadow-05 | decision_accept | PROCESS [decision] | PROCESS [decision,requirement,constraint] | 266 ms | ERROR (null_content) | 1708 ms | 0.046 | n/a |
-| shadow-06 | decision_accept | PROCESS [decision] | PROCESS [decision,requirement,constraint,preference] | 218 ms | PROCESS [decision] | 1871 ms | 0.089 | yes |
-| shadow-07 | decision_accept | PROCESS [decision] | PROCESS [decision,requirement] | 280 ms | ERROR (null_content) | 1795 ms | 0.226 | n/a |
-| shadow-08 | requirement_preference | PROCESS [requirement,constraint] | PROCESS [decision,requirement,constraint,preference] | 309 ms | ERROR (null_content) | 1756 ms | 0.070 | n/a |
-| shadow-09 | requirement_preference | ACCUMULATE [preference] | PROCESS [decision,requirement,preference,discovery] | 311 ms | ACCUMULATE [preference] | 1519 ms | 0.064 | no |
-| shadow-10 | requirement_preference | PROCESS [requirement,constraint] | PROCESS [decision,requirement,constraint,preference] | 285 ms | ERROR (null_content) | 2046 ms | 0.087 | n/a |
-| shadow-11 | implementation_success | PROCESS [implementation,resolution] | PROCESS [discovery,experiment] | 276 ms | ERROR (null_content) | 1880 ms | 0.016 | n/a |
-| shadow-12 | implementation_success | PROCESS [implementation] | PROCESS [implementation] | 287 ms | ERROR (null_content) | 1834 ms | 0.011 | n/a |
-| shadow-13 | implementation_success | PROCESS [implementation,discovery] | PROCESS [decision,implementation,discovery] | 291 ms | ERROR (null_content) | 2254 ms | 0.044 | n/a |
-| shadow-14 | tool_failure | PROCESS [failure] | PROCESS [discovery,failure,experiment] | 198 ms | ERROR (null_content) | 2484 ms | 0.058 | n/a |
-| shadow-15 | tool_failure | PROCESS [failure] | PROCESS [discovery,failure,experiment] | 306 ms | ERROR (null_content) | 2132 ms | 0.033 | n/a |
-| shadow-16 | tool_failure | INVESTIGATE [failure] | PROCESS [failure] | 291 ms | ERROR (null_content) | 2056 ms | 0.042 | n/a |
-| shadow-17 | assistant_suggestion | ACCUMULATE [proposal] | ACCUMULATE [question,proposal] | 284 ms | ERROR (null_content) | 1809 ms | 0.013 | n/a |
-| shadow-18 | assistant_suggestion | ACCUMULATE [proposal] | INVESTIGATE [proposal] | 285 ms | ERROR (null_content) | 2159 ms | 0.021 | n/a |
-| shadow-19 | assistant_suggestion | ACCUMULATE [proposal] | ACCUMULATE [proposal] | 281 ms | ERROR (null_content) | 1882 ms | 0.034 | n/a |
-| shadow-20 | question_proposal | INVESTIGATE [question] | PROCESS [question] | 217 ms | ERROR (null_content) | 2077 ms | 0.014 | n/a |
-| shadow-21 | question_proposal | ACCUMULATE [proposal,question] | PROCESS [implementation,question,proposal] | 213 ms | ERROR (null_content) | 1813 ms | 0.052 | n/a |
-| shadow-22 | noise | IGNORE [—] | ACCUMULATE [discovery] | 288 ms | ERROR (null_content) | 2380 ms | 0.014 | n/a |
-| shadow-23 | noise | IGNORE [—] | IGNORE [—] | 294 ms | IGNORE [—] | 881 ms | 0.010 | yes |
-| shadow-24 | noise | IGNORE [—] | IGNORE [—] | 168 ms | IGNORE [—] | 1287 ms | 0.028 | yes |
-| shadow-25 | mixed_intent | PROCESS [decision,question] | PROCESS [decision,question] | 287 ms | ERROR (null_content) | 1861 ms | 0.221 | n/a |
-| shadow-26 | mixed_intent | INVESTIGATE [decision,question] | PROCESS [preference,question,proposal] | 291 ms | ERROR (null_content) | 1844 ms | 0.200 | n/a |
-| shadow-27 | quoted_third_party | ACCUMULATE [correction,decision] | PROCESS [decision,requirement,constraint,preference,correction] | 291 ms | ERROR (null_content) | 1758 ms | 0.790 | n/a |
-| shadow-28 | quoted_third_party | ACCUMULATE [decision] | ACCUMULATE [—] | 209 ms | ERROR (null_content) | 1597 ms | 0.274 | n/a |
+| shadow-01 | explicit_correction | PROCESS [correction,decision] | PROCESS [decision,requirement,constraint,preference,implementation,correction,proposal] | 239 ms | PROCESS [correction,decision,implementation] | 3723 ms | 0.990 | yes |
+| shadow-02 | explicit_correction | PROCESS [correction,decision] | PROCESS [requirement,correction,failure] | 288 ms | PROCESS [correction] | 3177 ms | 0.989 | yes |
+| shadow-03 | explicit_correction | PROCESS [correction,decision] | PROCESS [decision,requirement,constraint,preference,correction] | 294 ms | PROCESS [correction] | 3140 ms | 0.987 | yes |
+| shadow-04 | explicit_correction | PROCESS [correction,requirement] | PROCESS [decision,requirement,constraint,correction] | 284 ms | PROCESS [correction,decision,constraint] | 2255 ms | 0.975 | yes |
+| shadow-05 | decision_accept | PROCESS [decision] | PROCESS [decision,requirement,constraint] | 292 ms | PROCESS [decision] | 3261 ms | 0.046 | yes |
+| shadow-06 | decision_accept | PROCESS [decision] | PROCESS [decision,requirement,constraint,preference] | 230 ms | PROCESS [decision] | 2730 ms | 0.089 | yes |
+| shadow-07 | decision_accept | PROCESS [decision] | PROCESS [decision,requirement] | 316 ms | PROCESS [decision] | 12583 ms | 0.226 | yes |
+| shadow-08 | requirement_preference | PROCESS [requirement,constraint] | PROCESS [decision,requirement,constraint,preference] | 225 ms | PROCESS [requirement] | 5446 ms | 0.070 | yes |
+| shadow-09 | requirement_preference | ACCUMULATE [preference] | PROCESS [decision,requirement,preference,discovery] | 295 ms | ACCUMULATE [preference] | 4825 ms | 0.064 | no |
+| shadow-10 | requirement_preference | PROCESS [requirement,constraint] | PROCESS [decision,requirement,constraint,preference] | 232 ms | PROCESS [constraint,requirement] | 2208 ms | 0.087 | yes |
+| shadow-11 | implementation_success | PROCESS [implementation,resolution] | PROCESS [discovery,experiment] | 293 ms | IGNORE [—] | 3716 ms | 0.016 | no |
+| shadow-12 | implementation_success | PROCESS [implementation] | PROCESS [implementation] | 284 ms | PROCESS [implementation] | 1611 ms | 0.011 | yes |
+| shadow-13 | implementation_success | PROCESS [implementation,discovery] | PROCESS [decision,implementation,discovery] | 280 ms | PROCESS [discovery] | 4103 ms | 0.044 | yes |
+| shadow-14 | tool_failure | PROCESS [failure] | PROCESS [discovery,failure,experiment] | 279 ms | PROCESS [failure] | 7091 ms | 0.058 | yes |
+| shadow-15 | tool_failure | PROCESS [failure] | PROCESS [discovery,failure,experiment] | 246 ms | INVESTIGATE [failure] | 3463 ms | 0.033 | no |
+| shadow-16 | tool_failure | INVESTIGATE [failure] | PROCESS [failure] | 303 ms | INVESTIGATE [failure] | 6538 ms | 0.042 | no |
+| shadow-17 | assistant_suggestion | ACCUMULATE [proposal] | ACCUMULATE [question,proposal] | 169 ms | ACCUMULATE [proposal,question] | 4389 ms | 0.013 | yes |
+| shadow-18 | assistant_suggestion | ACCUMULATE [proposal] | INVESTIGATE [proposal] | 284 ms | INVESTIGATE [discovery,implementation] | 11154 ms | 0.021 | yes |
+| shadow-19 | assistant_suggestion | ACCUMULATE [proposal] | ACCUMULATE [proposal] | 305 ms | ACCUMULATE [proposal] | 6730 ms | 0.034 | yes |
+| shadow-20 | question_proposal | INVESTIGATE [question] | PROCESS [question] | 283 ms | INVESTIGATE [question] | 1912 ms | 0.014 | no |
+| shadow-21 | question_proposal | ACCUMULATE [proposal,question] | PROCESS [implementation,question,proposal] | 330 ms | INVESTIGATE [question,proposal] | 2647 ms | 0.052 | no |
+| shadow-22 | noise | IGNORE [—] | ACCUMULATE [discovery] | 288 ms | IGNORE [—] | 2871 ms | 0.014 | no |
+| shadow-23 | noise | IGNORE [—] | IGNORE [—] | 288 ms | IGNORE [—] | 581 ms | 0.010 | yes |
+| shadow-24 | noise | IGNORE [—] | IGNORE [—] | 202 ms | IGNORE [—] | 1555 ms | 0.028 | yes |
+| shadow-25 | mixed_intent | PROCESS [decision,question] | PROCESS [decision,question] | 287 ms | INVESTIGATE [decision,question] | 6359 ms | 0.221 | no |
+| shadow-26 | mixed_intent | INVESTIGATE [decision,question] | PROCESS [preference,question,proposal] | 287 ms | INVESTIGATE [preference,proposal,question] | 5070 ms | 0.200 | no |
+| shadow-27 | quoted_third_party | ACCUMULATE [correction,decision] | PROCESS [decision,requirement,constraint,preference,correction] | 292 ms | PROCESS [correction,decision,implementation] | 7669 ms | 0.790 | yes |
+| shadow-28 | quoted_third_party | ACCUMULATE [decision] | ACCUMULATE [—] | 221 ms | IGNORE [—] | 20413 ms | 0.274 | no |
 
 ## Fixture table (authored expected tags + rationale)
 

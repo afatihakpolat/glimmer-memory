@@ -3,11 +3,13 @@
 Status: Phase 1 implemented and individually verified on 2026-12-25;
 Phase 2 Step A (System-1 decisions endpoint) implemented and
 individually approved on 2026-12-25 (swarm `sw_2224a9ab`, tasks 8–11:
-#12/#13, #17/#18, #25/#26, #29/#31). **Neither phase is
-final-integrated-approved** (see `tasks.md`). Base: branch
-feature/glimmer-project-memory at `862d55d36a6231c0e78bf5361e5359b354ccdf19`
-(v17.20.1); all Phase 1 and Phase 2 Step A work is
-uncommitted in the working tree.
+#12/#13, #17/#18, #25/#26, #29/#31); the OpenCode completion
+continuation implemented and individually approved on 2026-12-25
+(swarm `sw_11e51b9a`, tasks 19–21: #13/#14, #16/#17, #20/#21).
+**No phase is final-integrated-approved** (see `tasks.md` F1). Base:
+branch feature/glimmer-project-memory at
+`862d55d36a6231c0e78bf5361e5359b354ccdf19` (v17.20.1); all work,
+including the continuation, is uncommitted in the working tree.
 
 This folder is the incremental Subfide-style owner for the Glimmer feature
 only. The upstream claude-mem repo has no top-level documentation index,
@@ -33,6 +35,12 @@ Entry points, in order:
    [`../../glimmer-shadow-phase2a.md`](../../glimmer-shadow-phase2a.md)
    (generated, report-only) and integration gates
    [`../../glimmer-phase2a-gates.md`](../../glimmer-phase2a-gates.md).
+7. Continuation evidence (`sw_11e51b9a`): live smoke
+   [`../../glimmer-live-opencode.md`](../../glimmer-live-opencode.md),
+   live section-1 [`../../glimmer-live-section1.md`](../../glimmer-live-section1.md),
+   final gates [`../../glimmer-opencode-completion-gates.md`](../../glimmer-opencode-completion-gates.md),
+   and the live-verification decision
+   [`../../decisions/2026/12/decision_glimmer_opencode_live_verification_20261225.md`](../../decisions/2026/12/decision_glimmer_opencode_live_verification_20261225.md).
 
 Do not copy facts from (2)–(6) into this folder; link to them. Board posts
 `#4`, `#17`, `#18`, `#23`, `#28` in swarm `sw_73b57c85` are the originating
@@ -184,6 +192,38 @@ live checks only — not production evidence.
   wiring as recorded in
   [`../../glimmer-phase2a-gates.md`](../../glimmer-phase2a-gates.md).
   Six churn bundle paths were restored and listed there.
+
+## Acceptance criteria (OpenCode completion continuation, `sw_11e51b9a`)
+
+Individually approved per task (#13/#14, #16/#17, #20/#21); final
+integrated approval still pending. Local live checks only, under the
+isolation matrix in the decision record above — not production
+evidence. A13's counts are the Phase 2 Step A gate; A16 is the
+current-tree recount that supersedes them.
+
+- A14. Real-`opencode run` live smoke in a temp workspace with an
+  explicit local model: flag-ON capture is found by polling the
+  isolated Glimmer DB (≤120 s) and a direct ask cites the captured
+  claim id; flag-OFF tools/list shows `ask_project` absent and a
+  named legacy tool present; end-state is no smoke worker running,
+  ports free, host trio hashes unchanged, and no persistent
+  `GLIMMER` key in host settings. Host plugin re-sync is not part
+  of this gate.
+- A15. Ask freshness and non-pollution: an ask flushes pending
+  capture through an injected flush barrier (default 120 s) before
+  answering, degrading to `partial` + `pending_correction` only on
+  timeout/failure; `ask_project` tool events and ask-instruction
+  prompts never create claims. Live section-1 on real `:4000` /
+  `:8104` endpoints (no fakes) passes the §1 scenario, including
+  restart-repeat with identical claim ids and citations and an
+  ask-pollution count of zero.
+- A16. Final gates: `npm run typecheck` (root + viewer) and
+  `npm run build` exit 0; kept bundles are `worker-service` /
+  `mcp-server` only with churn restored and listed; all 41 Glimmer
+  files run individually pass (263 pass / 1,445 expects) and 24
+  touched files pass individually (522 pass / 2,154 expects) —
+  65 files, 785 pass, 0 fail — with host bookends identical
+  pre/post.
 
 ## Explicitly not in Phase 1
 

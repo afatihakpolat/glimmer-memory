@@ -46,8 +46,38 @@ degrades to a deterministic template answer with status `partial`
 evidence — it does not invent facts. The typed `unavailable` status
 is reserved for scope resolution failure, and for flag-off /
 worker-down at the HTTP/MCP boundary. The 8104 endpoint does
-not support embeddings (`/v1/embeddings` returns 404), so Phase 1
-retrieval is FTS5 + exact match + graph traversal only.
+not support embeddings (`/v1/embeddings` returns 404), so retrieval
+also uses the separate embeddings endpoint below.
+
+## Embeddings endpoint
+
+Dense retrieval uses an OpenAI-compatible `/v1/embeddings` endpoint
+via the local LiteLLM proxy. The brain loop embeds each committed
+claim statement (best-effort; a failure counts `embedding_unavailable`
+and never fails the commit), and `ask_project` fuses dense
+scope-filtered vector hits with FTS5 / exact-match / graph candidates
+before the usual freshness and eligibility checks. Vectors are stored
+int8-quantized in the brain store, filtered by model and by visible
+scope; superseded claims are excluded unless the ask is a history
+ask. If the embeddings endpoint is unavailable, asks degrade to
+FTS-only retrieval with an `embedding_unavailable` limitation and an
+unchanged status.
+
+| Setting | Default |
+|---|---|
+| Base URL | `http://127.0.0.1:4000/v1` (`GLIMMER_EMBEDDING_BASE_URL`) |
+| Model | `text-embedding-v4` (`GLIMMER_EMBEDDING_MODEL`) |
+| Timeout | 10 s (`GLIMMER_EMBEDDING_TIMEOUT_MS`) |
+| API key | none by default (`GLIMMER_EMBEDDING_API_KEY` if the proxy requires one) |
+
+The default model probed live on 2026-12-25 returns 4096-dimensional
+vectors; `gemini-embedding-001` returns 3072. Because the endpoint is
+a local LiteLLM proxy, a cloud embedding model can be selected
+through the proxy by changing `GLIMMER_EMBEDDING_MODEL` (and the
+proxy's own routing) without code changes — stored vectors are
+filtered by model, so vectors from a different model are never
+searched. An invalid `GLIMMER_EMBEDDING_TIMEOUT_MS` fails fast at
+config load with a content-free error code.
 
 ## Decision endpoint
 
@@ -172,9 +202,10 @@ data directory expecting a Glimmer rollback — they are different files.
   error propagates and the brain-loop deterministic correction
   override is the remaining safety path.
 
-- **No embeddings.** The 8104 endpoint has no embeddings route and
-  dense-vector retrieval is deferred to Phase 3. Retrieval is FTS5,
-  exact identifier, and graph traversal.
+- **Embeddings require the LiteLLM proxy.** Dense retrieval degrades
+  to FTS-only with an `embedding_unavailable` limitation when the
+  embeddings endpoint is down; claims committed while it is down are
+  not backfilled automatically.
 - **No zvec-grep CLI.** The zvec-grep daemon/MCP is present on the dev
   host but has no pinnable CLI. Live-file discovery during an ask uses
   a bounded `rg` fallback, which reports `reduced_coverage` when `rg`

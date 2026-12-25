@@ -1,7 +1,11 @@
 # Glimmer project memory — design
 
 Status: as implemented and individually verified on 2026-12-25
-(Phase 1 and Phase 2 Step A; neither final-integrated-approved).
+(Phase 1, Phase 2 Step A, and the OpenCode completion continuation
+`sw_11e51b9a` — tasks 19–21 individually approved; none
+final-integrated-approved). The continuation changed the ask
+freshness gate (flush barrier, below) and excluded ask traffic
+from claim evidence; see `implementation-notes.md`.
 Requirements: `requirements.md`. Verification chronology:
 `implementation-notes.md`. Operator-facing behaviour:
 `../../glimmer-operator.md`. Phase 2 Step A decisions:
@@ -36,7 +40,7 @@ store/ (SqliteBrainStore: WAL, migrations, FTS5, scope checks)
     ▲
 freshness/ (fingerprints, dependency registry, PollWatcher)
     │
-ask/ (route → watermark → retrieve → freshness → live dive → synthesize)
+ask/ (route → flush barrier → retrieve → freshness → live dive → synthesize)
     ▲
 index.ts composition root (getGlimmerRuntime, null when flag off)
     ▲
@@ -131,8 +135,20 @@ is now a base to which `/decisions` is appended, not a full URL.
   start) watches the first resolved checkout only; per-ask
   `checkClaims` is authoritative.
   `AskService` routes via `DecisionEndpoint` with a keyword
-  `route_fallback`; a pending capture watermark yields `partial` +
-  `pending_correction` with no settled decision. Retrieval is
+  `route_fallback`. Before retrieval it awaits an injected flush
+  barrier (`flushPending`, default deadline 120 s): snapshot the
+  pending count, flush the accumulator now, and await only the
+  `pendingFlushes` registered by that flush; events buffered after
+  the snapshot do not block. Timeout or flush failure degrades as
+  before — `partial` + `pending_correction`, no sources. The
+  legacy 2 s watermark poll (all buffered events, against a 30 s
+  idle flush) remains only when no `flushPending` is injected.
+  Ask traffic is never claim evidence: capture ingest drops
+  `ask_project` tool events (`isAskProjectTool` — bare or
+  `mcp__*__ask_project` trailing segment, counter
+  `ask_project_tool`) and the brain loop drops ask-tool events and
+  ask-instruction user prompts (`ask_self_reference`); declarative
+  decision statements are unaffected. Retrieval is
   scope-first, freshness-checked **before** ranking; project claims
   override global ones; same-scope disagreement is `conflict`, never a
   silent pick. The live dive (bounded rounds/tool calls, injected
@@ -149,7 +165,9 @@ is now a base to which `/decisions` is appended, not a full URL.
   `null` and creates nothing when the flag is off. It binds `BrainLoop`
   into the one process-wide `CaptureAccumulator.onFlush`, wires
   `setCaptureBrainStore` only if no enrolment exists first, and builds
-  `AskService` with capture-based `resolveScope`, accumulator watermark
+  `AskService` with capture-based `resolveScope`, a flush barrier
+  (`accumulator.flushAll('manual')`, awaiting only that call's
+  `pendingFlushes`; also exposed as `GlimmerRuntime.flushPending()`)
   and an `rg -l` discovery fallback (no pinnable zvec CLI). The Node
   MCP bundle cannot load `bun:sqlite`, so `ask_project` proxies to the
   worker's `POST /api/glimmer/ask` with a server-side `cwd`.
@@ -251,10 +269,12 @@ silently — they follow from the frozen contract:
 - No cloud calls except guarded `127.0.0.1:4000` / `:8104` live smoke
   tests. Tests use isolated HOME + `CLAUDE_MEM_DATA_DIR` temp dirs; the
   host `~/.claude-mem` is never written.
-- Phase 1 and Phase 2 Step A work is uncommitted on branch
-  feature/glimmer-project-memory. Kept bundles (Phase 1 and Phase 2
-  Step A gates): `plugin/scripts/worker-service.cjs(.map)` and
+- Phase 1, Phase 2 Step A, tasks 12–16 and continuation work is
+  uncommitted on branch feature/glimmer-project-memory. Kept
+  bundles (continuation gates, `../../glimmer-opencode-completion-gates.md`
+  §2.1): `plugin/scripts/worker-service.cjs(.map)` and
   `mcp-server.cjs(.map)` only; `server-service`, `transcript-watcher`
   and `worker-dependencies` bundles were restored as unrelated churn
-  (Phase 2 Step A gate restored all six `.cjs`/`.map` paths — see
-  `../../glimmer-phase2a-gates.md` §1.1).
+  (the `transcript-watcher` restore was a recorded judgement call:
+  transitive markers but a non-delivery entry point — see
+  `implementation-notes.md`).
