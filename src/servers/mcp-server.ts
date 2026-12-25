@@ -133,8 +133,12 @@ const mcpServerDir = (() => {
 // Resolve the worker bundle through the shared oracle — the highest version
 // with a complete dependency closure, cache before marketplace — over this
 // server's own directory: an MCP server still running out of a stale plugin
-// cache dir would otherwise auto-spawn a stale worker. The own-dir
-// resolution stays as the fallback for installs without an installed copy.
+// cache dir would otherwise auto-spawn a stale worker. The oracle includes
+// this bundle's own sibling worker as a version-ranked candidate (see
+// ownWorkerScriptCandidate in worker-utils.ts), so a checkout launched from
+// an unrelated cwd still resolves to its own complete bundle instead of an
+// arbitrary marketplace clone. The own-dir resolution stays as the fallback
+// for installs without any installed copy.
 const WORKER_SCRIPT_PATH = resolveWorkerScriptPath() ?? resolve(mcpServerDir, 'worker-service.cjs');
 const MCP_PLUGIN_ROOT = resolve(mcpServerDir, '..');
 

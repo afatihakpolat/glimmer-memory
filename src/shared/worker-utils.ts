@@ -716,6 +716,29 @@ export function cacheWorkerScriptCandidates(
   }
 }
 
+/**
+ * The worker bundle beside the running code: when this module executes from a
+ * built plugin's `scripts/` directory (every shipped bundle does), its sibling
+ * `worker-service.cjs` is a candidate, versioned by that plugin's own manifest.
+ * Trusted the way the cwd candidate is not: this is the executing code's own
+ * install directory, never a project-supplied path, and it competes under the
+ * same version + dependency-closure ranking as the installed roots — a stale
+ * own copy still loses to a newer complete install, while a complete own
+ * bundle beats an incomplete installed root instead of spawning a worker that
+ * dies on a missing module. Without it, a dev checkout launched from a cwd
+ * outside the repo (OpenCode starts its MCP server in the user's workspace)
+ * resolves only to whatever marketplace clone happens to exist on the machine,
+ * complete or not. Null outside the bundled `scripts/` layout or when the
+ * sibling bundle is absent (source runs, tests).
+ */
+function ownWorkerScriptCandidate(moduleFile: string): WorkerScriptCandidate | null {
+  const moduleDir = path.dirname(moduleFile);
+  if (path.basename(moduleDir) !== 'scripts') return null;
+  const scriptPath = path.join(moduleDir, 'worker-service.cjs');
+  if (!existsSync(scriptPath)) return null;
+  return { scriptPath, version: readPackageVersion(path.join(moduleDir, '..', 'package.json')) };
+}
+
 /** A package.json's version, as the resolver reads it for the marketplace and cwd candidates; null when there is none. */
 export function readPackageVersion(packageJsonPath: string): string | null {
   try {
@@ -806,7 +829,10 @@ function isTrustedWorkerScriptCwd(cwd: string, moduleFile: string = runningModul
  * candidates rank behind every versioned one. The opt-in override exists for
  * local testing. $CLAUDE_PLUGIN_ROOT is deliberately not a candidate: it is
  * set only inside host hook processes, so honoring it would give each process
- * its own answer. The shell hooks use it only to find their own scripts.
+ * its own answer. The shell hooks use it only to find their own scripts. The
+ * running bundle's own sibling worker (see ownWorkerScriptCandidate) IS a
+ * candidate: it ranks by the same version + closure rules, so every process
+ * still converges on the highest complete root.
  */
 export function resolveWorkerScript(
   roots: WorkerScriptSearchRoots = defaultWorkerScriptSearchRoots(),
@@ -817,8 +843,11 @@ export function resolveWorkerScript(
     logger.debug('SYSTEM', 'Ignoring missing CLAUDE_MEM_WORKER_SCRIPT_PATH override', { override });
   }
 
+  const ownCandidate = ownWorkerScriptCandidate(roots.runningModuleFile ?? runningModuleFile());
+
   const candidates: WorkerScriptCandidate[] = [
     ...cacheWorkerScriptCandidates(roots.cacheRoot),
+    ...(ownCandidate ? [ownCandidate] : []),
     {
       scriptPath: candidateWorkerScriptPath(path.join(roots.marketplaceRoot, 'plugin')),
       version: readPackageVersion(path.join(roots.marketplaceRoot, 'package.json')),

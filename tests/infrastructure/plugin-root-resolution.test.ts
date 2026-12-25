@@ -20,12 +20,13 @@ describe('resolvePluginRoot (shared worker-script oracle)', () => {
   const savedPluginRoot = process.env.CLAUDE_PLUGIN_ROOT;
 
   /** A plugin root with a worker script; `deps` are declared, `installed` get node_modules entries. */
-  function writePluginRoot(root: string, options: { deps?: string[]; installed?: string[] } = {}): string {
+  function writePluginRoot(root: string, options: { deps?: string[]; installed?: string[]; version?: string } = {}): string {
     mkdirSync(join(root, 'scripts'), { recursive: true });
     writeFileSync(join(root, 'scripts', 'worker-service.cjs'), '// fake worker\n');
     const deps = options.deps ?? [];
     writeFileSync(join(root, 'package.json'), JSON.stringify({
       name: 'claude-mem-plugin',
+      ...(options.version ? { version: options.version } : {}),
       dependencies: Object.fromEntries(deps.map((dep) => [dep, '*'])),
     }));
     for (const dep of options.installed ?? deps) {
@@ -103,6 +104,41 @@ describe('resolvePluginRoot (shared worker-script oracle)', () => {
     const cache = writePluginRoot(cacheVersionDir('13.14.0'));
     process.env.CLAUDE_PLUGIN_ROOT = writePluginRoot(join(base, 'host-injected-root'));
     expect(resolvePluginRoot(roots)?.root).toBe(cache);
+  });
+
+  // The running bundle's own sibling worker competes in the same oracle: a
+  // checkout launched from a cwd outside the repo (OpenCode starts the MCP
+  // server in the user's workspace, so the cwd candidate never applies) must
+  // resolve to its own complete bundle, not to an incomplete marketplace
+  // clone that exists on the machine.
+  it('prefers the running bundle\'s own complete sibling over an incomplete marketplace copy', () => {
+    const ownRoot = writePluginRoot(join(base, 'dev-checkout', 'plugin'), { version: '17.20.1', deps: ['zod-dep'], installed: ['zod-dep'] });
+    writeMarketplace('13.4.0', { deps: ['zod-dep', 'never-installed'], installed: [] });
+    const running = join(ownRoot, 'scripts', 'mcp-server.cjs');
+    writeFileSync(running, '// fake mcp\n');
+    expect(resolvePluginRoot({ ...roots, runningModuleFile: running })).toEqual({ root: ownRoot, version: '17.20.1', missingDependencies: [] });
+  });
+
+  it('prefers a complete own sibling over a newer incomplete marketplace copy', () => {
+    // A newer root whose node_modules was never installed would die on
+    // `Cannot find module` at spawn; the complete bundle that is actually
+    // running wins instead.
+    const ownRoot = writePluginRoot(join(base, 'dev-checkout', 'plugin'), { version: '13.11.0', deps: ['d1'], installed: ['d1'] });
+    writeMarketplace('13.30.0', { deps: ['d1', 'd2'], installed: [] });
+    const running = join(ownRoot, 'scripts', 'mcp-server.cjs');
+    writeFileSync(running, '// fake mcp\n');
+    expect(resolvePluginRoot({ ...roots, runningModuleFile: running })).toEqual({ root: ownRoot, version: '13.11.0', missingDependencies: [] });
+  });
+
+  it('still prefers a newer complete marketplace copy over an older own sibling', () => {
+    // The anti-stale rule is unchanged: a server running out of an old bundle
+    // must not pin the worker to its own stale copy when a newer, complete
+    // install exists.
+    writePluginRoot(join(base, 'dev-checkout', 'plugin'), { version: '13.11.0', deps: ['d1'], installed: ['d1'] });
+    const marketplaceRoot = writeMarketplace('13.12.0', { deps: ['d1'], installed: ['d1'] });
+    const running = join(base, 'dev-checkout', 'plugin', 'scripts', 'mcp-server.cjs');
+    writeFileSync(running, '// fake mcp\n');
+    expect(resolvePluginRoot({ ...roots, runningModuleFile: running })?.root).toBe(marketplaceRoot);
   });
 
   it('honors the CLAUDE_MEM_WORKER_SCRIPT_PATH override', () => {
