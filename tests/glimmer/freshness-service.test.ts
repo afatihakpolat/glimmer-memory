@@ -199,10 +199,10 @@ describe('PollWatcher', () => {
   it('start() establishes a baseline without firing, then polls and fires on change', async () => {
     const { workspace } = setup();
     writeFileSync(path.join(workspace, 'config.yaml'), 'database: postgres\n');
-    const calls: string[][] = [];
+    const calls: [string, string[]][] = [];
     const watcher = new PollWatcher({ intervalMs: 20 });
     watcher.setRegisteredPaths(['config.yaml']);
-    watcher.start(workspace, (changedPaths) => { calls.push(changedPaths); });
+    watcher.start(workspace, (root, changedPaths) => { calls.push([root, changedPaths]); });
     expect(calls).toHaveLength(0);
     writeFileSync(path.join(workspace, 'config.yaml'), 'database: sqlite\n');
     // Poll at 20 ms; wait briefly for the tick.
@@ -212,7 +212,8 @@ describe('PollWatcher', () => {
     }
     watcher.stop();
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls[0]).toContain('config.yaml');
+    expect(calls[0]![0]).toBe(workspace);
+    expect(calls[0]![1]).toContain('config.yaml');
     expect(readFileSync(path.join(workspace, 'config.yaml'), 'utf8')).toContain('sqlite');
   });
 });

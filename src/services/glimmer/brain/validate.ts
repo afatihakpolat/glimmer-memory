@@ -12,6 +12,7 @@ import { SCOPE_KINDS, type ScopeKind } from '../contracts.js';
 export const CLAIM_TYPES = [
   'requirement', 'constraint', 'preference', 'decision', 'implementation',
   'observation', 'experiment', 'failure', 'procedure', 'issue', 'task', 'milestone',
+  'discovery', 'proposal', 'question',
 ] as const;
 export type ClaimType = (typeof CLAIM_TYPES)[number];
 

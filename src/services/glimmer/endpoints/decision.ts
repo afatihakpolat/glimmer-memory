@@ -189,8 +189,10 @@ export interface GenerativeDecisionEndpointOptions {
   /** Used when the LLM result carries no model; see contracts LlmGenerateResult. */
   model?: string;
   schema_revision?: number;
-  /** Decision calls use the `decider` role floor; this is the floor value. */
-  minMaxTokens?: number;
+  // No generation budget (Scope v2 amendment 8): calls omit `maxTokens`,
+  // so the client omits `max_tokens` and generation runs to the model's
+  // own stopping/context bounds. Timeout + strict JSON validation below
+  // are the retained guardrails.
 }
 
 const DECISION_SYSTEM = [
@@ -224,13 +226,11 @@ export class GenerativeDecisionEndpoint implements DecisionEndpoint {
   private readonly llm: LlmEndpoint;
   private readonly fallbackModel: string;
   private readonly schemaRevision: number;
-  private readonly minMaxTokens: number;
 
   constructor(options: GenerativeDecisionEndpointOptions) {
     this.llm = options.llm;
     this.fallbackModel = options.model ?? 'generative-llm';
     this.schemaRevision = options.schema_revision ?? 1;
-    this.minMaxTokens = options.minMaxTokens ?? 512;
   }
 
   async classifyEvent(req: DecisionRequest): Promise<DecisionResult> {
@@ -245,7 +245,6 @@ export class GenerativeDecisionEndpoint implements DecisionEndpoint {
         tool: req.event.tool ?? null,
         ...(req.task_context_hint ? { task_context_hint: req.task_context_hint } : {}),
       }),
-      maxTokens: this.minMaxTokens,
     });
     // LlmUnavailableError (null content / HTTP / timeout) propagates typed.
     return parseDecisionResult(result.text, {
@@ -266,7 +265,6 @@ export class GenerativeDecisionEndpoint implements DecisionEndpoint {
         candidate_statement: input.candidate_statement ?? null,
         ...(input.context_hint ? { context_hint: input.context_hint } : {}),
       }),
-      maxTokens: this.minMaxTokens,
     });
     return parseClassifyRelationResult(result.text, {
       model: result.model ?? this.fallbackModel,
@@ -285,7 +283,6 @@ export class GenerativeDecisionEndpoint implements DecisionEndpoint {
         ...(input.scope ? { scope: input.scope } : {}),
         ...(input.context_hint ? { context_hint: input.context_hint } : {}),
       }),
-      maxTokens: this.minMaxTokens,
     });
     return parseRouteQuestionResult(result.text, {
       model: result.model ?? this.fallbackModel,

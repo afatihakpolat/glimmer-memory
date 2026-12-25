@@ -3,10 +3,12 @@
  * BrainStore, DecisionEndpoint, LlmEndpoint, Claim, ScopeRef) live in
  * `../contracts.js` (#18, frozen) and are imported, never re-typed.
  */
-import type { BrainStore, Claim, DecisionEndpoint, LlmEndpoint, ScopeRef } from '../contracts.js';
+import type { BrainStore, Claim, DecisionEndpoint, EmbeddingsEndpoint, LlmEndpoint, ScopeRef } from '../contracts.js';
 import type { FreshnessService } from '../freshness/freshness-service.js';
 
-/** Server-resolved scope for one ask. Task 7 supplies this from capture resolution. */
+/** Server-resolved scope for one ask. Task 7 supplies this from capture resolution.
+ *  `branch` is the server-resolved checkout branch (`null` when detached);
+ *  AskService adds an explicit branch retrieval tier for it. */
 export interface ResolvedScope {
   project_id: string;
   checkout_id: string;
@@ -28,13 +30,24 @@ export interface CaptureWatermarkLike {
 }
 export type CaptureWatermarkFn = () => CaptureWatermarkLike | Promise<CaptureWatermarkLike>;
 
+/** Flush all buffered capture events now and await their brain processing. */
+export type FlushPendingFn = () => Promise<void>;
+
 export interface AskConfig {
   maxRounds: number;
   maxToolCalls: number;
   maxGraphHops: number;
   maxAnswerTokens: number;
-  /** How long to wait for a pending capture watermark to clear. */
+  /** How long to wait for a pending capture watermark to clear (legacy probe only). */
   deadlineMs: number;
+  /**
+   * How long to await the injected flush barrier (`flushPending`) before
+   * degrading to `partial` / `pending_correction`. Generous by default
+   * (120 s): a flush runs the brain loop (decisions + writer/verifier),
+   * unlike the 2 s legacy watermark poll. Ignored when no `flushPending`
+   * is injected.
+   */
+  flushDeadlineMs: number;
   pollIntervalMs: number;
   maxFileBytes: number;
   maxLinesPerFile: number;
@@ -50,6 +63,7 @@ export const DEFAULT_ASK_CONFIG: AskConfig = {
   maxGraphHops: 2,
   maxAnswerTokens: 500,
   deadlineMs: 2_000,
+  flushDeadlineMs: 120_000,
   pollIntervalMs: 100,
   maxFileBytes: 1_048_576,
   maxLinesPerFile: 200,
@@ -62,9 +76,25 @@ export interface AskServiceDeps {
   store: BrainStore;
   llm: LlmEndpoint;
   decision: DecisionEndpoint;
+  /** Optional dense retrieval; absent => FTS-only, no embedding limitation. */
+  embeddings?: EmbeddingsEndpoint;
+  /** Model filter for `store.searchVectors`; defaults to the embed result's model. */
+  embeddingModel?: string;
   freshness?: FreshnessService;
   resolveScope: ScopeResolver;
   captureWatermark?: CaptureWatermarkFn;
+  /**
+   * Flush barrier (F1 fix): flush all buffered capture events now and
+   * await the resulting brain processing, so an ask issued mid-session
+   * sees claims extracted from events buffered before the call. Events
+   * arriving after the barrier's snapshot do not block the ask. When
+   * injected, this replaces the legacy `captureWatermark` poll; when
+   * absent, the watermark probe is kept as the fallback. Timeout or
+   * failure degrades to `partial` / `pending_correction`.
+   */
+  flushPending?: FlushPendingFn;
+  /** Overrides `config.flushDeadlineMs` for the flush barrier. */
+  flushDeadlineMs?: number;
   discoverFiles?: DiscoverFilesFn;
   config?: Partial<AskConfig>;
   deadlineMs?: number;

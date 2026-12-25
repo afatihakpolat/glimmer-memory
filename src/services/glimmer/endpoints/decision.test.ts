@@ -72,14 +72,15 @@ describe('GenerativeDecisionEndpoint.classifyEvent', () => {
     await expect(endpoint.classifyEvent(req)).rejects.toBeInstanceOf(LlmUnavailableError);
   });
 
-  it('calls the LLM with the decider role at the >=512 floor', async () => {
+  it('calls the LLM with the decider role and no generation budget (amendment 8)', async () => {
     let seen: LlmGenerateRequest | undefined;
     const endpoint = new GenerativeDecisionEndpoint({
       llm: stubLlm((r) => { seen = r; return { text: '{"action":"ACCUMULATE","functions":[],"scores":{}}', finish_reason: 'stop', latency_ms: 1 }; }),
     });
     await endpoint.classifyEvent(req);
     expect(seen!.role).toBe('decider');
-    expect(seen!.maxTokens).toBeGreaterThanOrEqual(512);
+    expect(seen).not.toHaveProperty('maxTokens');
+    expect(seen!.maxTokens).toBeUndefined();
   });
 });
 

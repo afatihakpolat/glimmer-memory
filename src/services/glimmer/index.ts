@@ -17,15 +17,17 @@
  * for resolution calls that use the module-level default, without
  * clobbering an enrolment a test or caller installed first.
  *
- * The watcher starts (baseline snapshot, unref'd interval) on the first
- * resolved scope — there is no checkout to watch before then. Per-ask
- * freshness (`FreshnessService.checkClaims`) is authoritative; the watcher
- * only reports workspace drift.
+ * The watcher gains a root (baseline snapshot, one unref'd interval for
+ * all roots) on each distinct resolved scope, reconciling freshness for
+ * that checkout on first sight — there is no checkout to watch before
+ * then. Per-ask freshness (`FreshnessService.checkClaims`) is
+ * authoritative; the watcher only reports workspace drift.
  *
  * Tests inject deterministic decision/LLM fakes via `createGlimmerRuntime`
  * options; production callers use the defaults (OpenAI-compatible endpoint
  * at the configured base URL, decisions-primary decision head with a
- * generative fallback, NoopEmbeddings).
+ * generative fallback, and the OpenAI-compatible embeddings endpoint
+ * at the configured LiteLLM base URL).
  * `SqliteBrainStore` is Bun-only (`bun:sqlite`): this module must never be
  * statically imported by the Node-launched MCP server bundle. The MCP
  * `ask_project` tool reaches AskService through the worker's
@@ -36,7 +38,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import {
   type AskRequest, type AskResponse, type DecisionEndpoint,
-  type EmbeddingsEndpoint, type GlimmerConfig, type LlmEndpoint,
+  type EmbeddingsEndpoint, type GlimmerConfig, type LlmEndpoint, type ProjectResolution,
 } from './contracts.js';
 import { loadGlimmerConfig } from './config.js';
 import { captureAccumulator, type CaptureAccumulator } from './capture/accumulator.js';
@@ -54,7 +56,7 @@ import {
   FallbackDecisionEndpoint,
   type FallbackDecisionCounters,
   GenerativeDecisionEndpoint,
-  NoopEmbeddings, OpenAiCompatibleLlmEndpoint,
+  OpenAiCompatibleEmbeddingsEndpoint, OpenAiCompatibleLlmEndpoint,
 } from './endpoints/index.js';
 
 export interface GlimmerRuntimeOptions {
@@ -84,7 +86,7 @@ export interface GlimmerRuntimeOptions {
   decisionFallback?: DecisionEndpoint;
   /** Test seam: deterministic LLM instead of the configured endpoint. */
   llm?: LlmEndpoint;
-  /** Test seam: embeddings endpoint (defaults to NoopEmbeddings). */
+  /** Test seam: embeddings endpoint (defaults to the configured LiteLLM endpoint). */
   embeddings?: EmbeddingsEndpoint;
 }
 
@@ -112,6 +114,14 @@ export interface GlimmerRuntime {
   ask(request: AskRequest, cwd?: string): Promise<AskResponse>;
   /** Wait for every brain flush started so far to settle. */
   drain(): Promise<void>;
+  /**
+   * Flush barrier (F1): flush every currently-buffered capture event
+   * now (triggering `BrainLoop.processFlushBatch` via `onFlush`) and
+   * await only the flushes started by this call. Events enqueued after
+   * the snapshot do not block. Exposed for the direct API path and
+   * injected into `AskService` as its flush barrier.
+   */
+  flushPending(): Promise<void>;
   close(): void;
 }
 
@@ -159,7 +169,6 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
     baseUrl: config.llm.baseUrl,
     model: config.llm.model,
     timeoutMs: config.llm.timeoutMs,
-    minMaxTokensByRole: config.llm.minMaxTokensByRole,
   });
   // Decision composition (Phase 2 Step A, task 9): a fake-injected
   // head (`decision` / `fakeDecisionEndpoint`) short-circuits exactly
@@ -185,10 +194,17 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
   const decisionCounters = decision instanceof FallbackDecisionEndpoint
     ? () => decision.getCounters()
     : undefined;
-  const embeddings: EmbeddingsEndpoint = options.embeddings ?? new NoopEmbeddings();
+  const embeddingApiKey = typeof env.GLIMMER_EMBEDDING_API_KEY === 'string'
+    && env.GLIMMER_EMBEDDING_API_KEY.trim() ? env.GLIMMER_EMBEDDING_API_KEY.trim() : undefined;
+  const embeddings: EmbeddingsEndpoint = options.embeddings ?? new OpenAiCompatibleEmbeddingsEndpoint({
+    baseUrl: config.embeddings.baseUrl,
+    model: config.embeddings.model,
+    timeoutMs: config.embeddings.timeoutMs,
+    ...(embeddingApiKey ? { apiKey: embeddingApiKey } : {}),
+  });
 
   const brain = new BrainLoop({
-    store, decision, llm,
+    store, decision, llm, embeddings,
     config: { hardLifetimeMs: config.capture.hardLifetimeMs },
   });
 
@@ -210,20 +226,53 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
 
   const freshness = new FreshnessService({ store });
   const watcher = new PollWatcher({ fingerprinter: freshness.getFingerprinter() });
-  let watcherStarted = false;
+  // Every distinct resolved checkout root gets its own watcher root
+  // (one interval drives all of them). The first sight of a root also
+  // reconciles freshness for that checkout; later resolutions reuse
+  // the existing root without re-baselining it.
+  const watchedRoots = new Set<string>();
   let currentCwd: string | undefined;
   let closed = false;
+
+  async function ensureWatcherRoot(resolution: ProjectResolution): Promise<void> {
+    if (watchedRoots.has(resolution.root)) return;
+    watchedRoots.add(resolution.root);
+    try {
+      watcher.start(resolution.root, (root, _changedPaths) => {
+        // The watcher reports drift; freshness reconcile is the
+        // eligibility-flip path. Reconcile only this root's checkout.
+        if (root === resolution.root) {
+          void freshness.reconcile({
+            project_id: resolution.project_id,
+            checkout_id: resolution.checkout_id,
+            root: resolution.root,
+            branch: resolution.branch,
+            head: resolution.head,
+          }).catch(() => { /* best-effort; ask-time freshness is authoritative */ });
+        }
+      });
+    } catch { /* watcher is best-effort; ask-time freshness is authoritative */ }
+    // Reconcile on start, per root (best-effort).
+    try {
+      await freshness.reconcile({
+        project_id: resolution.project_id,
+        checkout_id: resolution.checkout_id,
+        root: resolution.root,
+        branch: resolution.branch,
+        head: resolution.head,
+      });
+    } catch { /* best-effort */ }
+    try {
+      const deps = await store.listDependencies({ project_id: resolution.project_id, checkout_id: resolution.checkout_id });
+      if (deps.length > 0) watcher.setRegisteredPathsForRoot(resolution.root, deps.map((d) => d.path));
+    } catch { /* best-effort */ }
+  }
 
   async function resolveScope(cwd?: string): Promise<ResolvedScope> {
     const target = cwd ?? currentCwd ?? process.cwd();
     const resolution = await resolveProject(target, { store });
     if (!resolution) throw new Error('scope_unavailable');
-    if (!watcherStarted) {
-      watcherStarted = true;
-      try {
-        watcher.start(resolution.root, () => { /* eligibility flips happen on ask via checkClaims */ });
-      } catch { /* watcher is best-effort; ask-time freshness is authoritative */ }
-    }
+    await ensureWatcherRoot(resolution);
     return {
       project_id: resolution.project_id,
       checkout_id: resolution.checkout_id,
@@ -238,11 +287,24 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
     store,
     llm,
     decision,
+    embeddings,
+    embeddingModel: config.embeddings.model,
     freshness,
     // AskService calls resolveScope() with no argument; the cwd is the one
     // the MCP/worker caller supplied to runtime.ask().
     resolveScope: () => resolveScope(),
-    captureWatermark: () => ({ pending: accumulator.getCounters().bufferedEvents }),
+    // Flush barrier (F1) replacing the bufferedEvents watermark probe:
+    // an ask flushes the snapshot and awaits the brain processing it
+    // triggers, so mid-session asks see freshly captured claims.
+    flushPending: async () => {
+      // Snapshot the buffered count, then flush only what is buffered
+      // at this moment; flushAll synchronously fires onFlush for each
+      // batch, registering its brain promise in pendingFlushes.
+      void accumulator.getCounters().bufferedEvents;
+      accumulator.flushAll('manual');
+      const started = [...pendingFlushes];
+      if (started.length > 0) await Promise.allSettled(started);
+    },
     discoverFiles: rgDiscoverFiles,
     config: {
       maxRounds: config.ask.maxRounds,
@@ -272,6 +334,15 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
       while (pendingFlushes.size > 0) {
         await Promise.allSettled([...pendingFlushes]);
       }
+    },
+    async flushPending(): Promise<void> {
+      // Same snapshot semantics as the AskService barrier above, for
+      // direct API callers: flush what is buffered now and await only
+      // the brain flushes this call started.
+      void accumulator.getCounters().bufferedEvents;
+      accumulator.flushAll('manual');
+      const started = [...pendingFlushes];
+      if (started.length > 0) await Promise.allSettled(started);
     },
     close(): void {
       if (closed) return;

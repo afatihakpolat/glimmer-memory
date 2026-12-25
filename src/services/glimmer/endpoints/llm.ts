@@ -5,21 +5,23 @@
  * - POST {baseUrl}/chat/completions only. NEVER send `response_format`:
  *   the endpoint answers HTTP 400 "unsupported generation option" for both
  *   `json_object` and `json_schema`. Parse/validate JSON from `content`.
- * - Reasoning models return `content: null` when reasoning consumes the
- *   whole `max_tokens` budget (observed at 16/64/256, non-null at 512).
- *   Requests below the role floor are raised to it (see
- *   DEFAULT_MIN_MAX_TOKENS_BY_ROLE / GlimmerConfig.llm.minMaxTokensByRole).
+ * - No generation limits (Scope v2 amendment 8): `maxTokens` is
+ *   optional and `max_tokens` is OMITTED from the request when it is
+ *   unset, so generation runs to the model's own stopping/context
+ *   bounds. An explicitly supplied `maxTokens` is sent verbatim — no
+ *   role floor raises it. (Phase 0 observed `content: null` when
+ *   reasoning consumed a small `max_tokens` budget; removing the
+ *   budget removes that failure mode.)
  * - Never parse `reasoning_content` as an answer; `content: null` is a
- *   typed LlmUnavailableError, not a retry against another provider.
- * - No external fallback ever. No logging of prompts or content; errors
- *   carry codes only.
+ *   typed LlmUnavailableError (now only from context exhaustion), not a
+ *   retry against another provider.
+ * - The client timeout is retained; no external fallback ever. No
+ *   logging of prompts or content; errors carry codes only.
  */
-import {
-  DEFAULT_MIN_MAX_TOKENS_BY_ROLE,
-  type LlmEndpoint,
-  type LlmGenerateRequest,
-  type LlmGenerateResult,
-  type LlmRole,
+import type {
+  LlmEndpoint,
+  LlmGenerateRequest,
+  LlmGenerateResult,
 } from '../contracts.js';
 import { LlmUnavailableError } from './errors.js';
 
@@ -27,8 +29,6 @@ export interface OpenAiCompatibleLlmEndpointOptions {
   baseUrl: string;
   model: string;
   timeoutMs?: number;
-  /** Overrides per role; merged over DEFAULT_MIN_MAX_TOKENS_BY_ROLE. */
-  minMaxTokensByRole?: Partial<Record<LlmRole, number>>;
   /** Injectable for tests; defaults to the global fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -44,28 +44,17 @@ export class OpenAiCompatibleLlmEndpoint implements LlmEndpoint {
   private readonly baseUrl: string;
   private readonly model: string;
   private readonly timeoutMs: number;
-  private readonly minMaxTokensByRole: Record<LlmRole, number>;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: OpenAiCompatibleLlmEndpointOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.model = options.model;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.minMaxTokensByRole = {
-      ...DEFAULT_MIN_MAX_TOKENS_BY_ROLE,
-      ...(options.minMaxTokensByRole ?? {}),
-    };
     this.fetchImpl = options.fetchImpl ?? fetch;
-  }
-
-  /** The floor applied for `role`; exposed so callers/tests can assert it. */
-  minMaxTokensFor(role: LlmRole): number {
-    return this.minMaxTokensByRole[role];
   }
 
   async generate(req: LlmGenerateRequest): Promise<LlmGenerateResult> {
     const startedAt = Date.now();
-    const maxTokens = Math.max(req.maxTokens, this.minMaxTokensByRole[req.role]);
 
     const body: Record<string, unknown> = {
       model: this.model,
@@ -73,8 +62,10 @@ export class OpenAiCompatibleLlmEndpoint implements LlmEndpoint {
         { role: 'system', content: req.system },
         { role: 'user', content: req.user },
       ],
-      max_tokens: maxTokens,
     };
+    // Amendment 8: omit `max_tokens` entirely when unset; send an
+    // explicitly supplied value verbatim (no floor, no cap).
+    if (req.maxTokens !== undefined) body.max_tokens = req.maxTokens;
     if (req.temperature !== undefined) body.temperature = req.temperature;
     // Deliberately no `response_format` (see header) and no other
     // generation options the 8104 endpoint rejects.
@@ -117,8 +108,9 @@ export class OpenAiCompatibleLlmEndpoint implements LlmEndpoint {
     if (!choice) throw new LlmUnavailableError('null_content');
     const content = choice.message?.content;
     if (typeof content !== 'string' || content.length === 0) {
-      // Covers `content: null` from reasoning-token exhaustion (Phase 0
-      // section 4) and any missing/empty message.
+      // Covers `content: null` — with no generation budget sent, only
+      // from context exhaustion (amendment 8) — and any missing/empty
+      // message.
       throw new LlmUnavailableError('null_content');
     }
 

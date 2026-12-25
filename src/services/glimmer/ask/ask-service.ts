@@ -44,9 +44,13 @@ export class AskService implements AskOperation {
   private readonly store: BrainStore;
   private readonly llm: LlmEndpoint;
   private readonly decision: DecisionEndpoint;
+  private readonly embeddings?: AskServiceDeps['embeddings'];
+  private readonly embeddingModel?: string;
   private readonly freshness?: FreshnessService;
   private readonly resolveScope: AskServiceDeps['resolveScope'];
   private readonly captureWatermark?: AskServiceDeps['captureWatermark'];
+  private readonly flushPending?: AskServiceDeps['flushPending'];
+  private readonly flushDeadlineMs: number;
   private readonly discoverFiles?: AskServiceDeps['discoverFiles'];
   private readonly config: AskConfig;
   private readonly deadlineMs: number;
@@ -57,12 +61,16 @@ export class AskService implements AskOperation {
     this.store = deps.store;
     this.llm = deps.llm;
     this.decision = deps.decision;
+    this.embeddings = deps.embeddings;
+    this.embeddingModel = deps.embeddingModel;
     this.freshness = deps.freshness;
     this.resolveScope = deps.resolveScope;
     this.captureWatermark = deps.captureWatermark;
+    this.flushPending = deps.flushPending;
     this.discoverFiles = deps.discoverFiles;
     this.config = { ...DEFAULT_ASK_CONFIG, ...(deps.config ?? {}) };
     this.deadlineMs = deps.deadlineMs ?? this.config.deadlineMs;
+    this.flushDeadlineMs = deps.flushDeadlineMs ?? this.config.flushDeadlineMs;
     this.nowMs = deps.nowMs ?? (() => Date.now());
     this.sleepMs = deps.sleepMs ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
@@ -95,9 +103,26 @@ export class AskService implements AskOperation {
     }
     const effectiveMode = request.mode ?? (route === 'history' ? 'history' : route === 'investigate' ? 'investigate' : 'auto');
 
-    // 2. Watermark: do not present stale decisions as settled while a
-    //    correction is still pending.
-    if (this.captureWatermark) {
+    // 2. Flush barrier (F1): when a flushPending barrier is injected,
+    //    flush the capture buffer snapshot taken at ask time and await
+    //    the brain processing it triggers, instead of polling a
+    //    "pending = all buffered events" watermark with a 2 s deadline
+    //    (shorter than the 30 s idle flush). Events arriving after the
+    //    snapshot — e.g. from the asking session itself — do not block.
+    //    Timeout/failure degrades to partial + pending_correction.
+    //    Without flushPending, fall back to the legacy watermark probe.
+    if (this.flushPending) {
+      const flushed = await this.waitForFlushBarrier();
+      if (!flushed) {
+        return {
+          status: 'partial',
+          answer: 'A pending capture correction is still being processed, so the current state is not settled yet.',
+          as_of: asOf,
+          sources: [],
+          limitations: [...limitations, 'pending_correction'],
+        };
+      }
+    } else if (this.captureWatermark) {
       const pending = await this.waitForWatermark();
       if (pending > 0) {
         return {
@@ -112,11 +137,23 @@ export class AskService implements AskOperation {
 
     const checkoutScope: ScopeRef = { kind: 'checkout', project_id: resolved.project_id, key: resolved.checkout_id };
     const projectScope: ScopeRef = { kind: 'project', project_id: resolved.project_id, key: null };
-    const scopes: ScopeRef[] = resolved.checkout_id ? [checkoutScope, projectScope] : [projectScope];
+    // Server-resolved branch (ResolvedScope.branch, plumbed from
+    // ProjectResolution in composition) becomes an explicit retrieval
+    // tier between checkout and project. Store visibility remains
+    // fail-closed: a branch scope only ever sees its own branch plus
+    // project/global, and a checkout scope only its own checkout plus
+    // the branch the store registry knows for that checkout.
+    const scopes: ScopeRef[] = [];
+    if (resolved.checkout_id) scopes.push(checkoutScope);
+    if (resolved.branch) scopes.push({ kind: 'branch', project_id: resolved.project_id, key: resolved.branch });
+    scopes.push(projectScope);
     const primaryScope = scopes[0]!;
 
-    // 3. Scope-first retrieval.
-    const candidates = await this.retrieve(request.question, scopes);
+    // 3. Scope-first retrieval (FTS + dense fusion when embeddings configured).
+    const candidates = await this.retrieve(request.question, scopes, {
+      includeHistorical: effectiveMode === 'history',
+      limitations,
+    });
     const byId = new Map<string, Claim>();
     for (const claim of candidates) {
       const existing = byId.get(claim.id);
@@ -211,6 +248,39 @@ export class AskService implements AskOperation {
     };
   }
 
+  /**
+   * Flush-barrier wait. Snapshots the pending count (best-effort, via
+   * the watermark probe when present) at ask time, then races
+   * `flushPending()` against `flushDeadlineMs`. Returns false on
+   * timeout or rejection so the caller degrades typedly. A successful
+   * flush is trusted even if the watermark still reports events that
+   * arrived after the snapshot.
+   */
+  private async waitForFlushBarrier(): Promise<boolean> {
+    if (this.captureWatermark) {
+      try { pendingCount(await this.captureWatermark()); } catch { /* snapshot is advisory only */ }
+    }
+    const flush = this.flushPending!();
+    // Attach a no-op handler so a rejection after a timeout is not
+    // reported as an unhandled rejection.
+    flush.catch(() => undefined);
+    const started = this.nowMs();
+    while (this.nowMs() - started < this.flushDeadlineMs) {
+      const settled = await Promise.race([
+        flush.then(() => 'done' as const, () => 'failed' as const),
+        this.sleepMs(Math.min(this.config.pollIntervalMs, Math.max(0, this.flushDeadlineMs - (this.nowMs() - started)))).then(() => 'pending' as const),
+      ]);
+      if (settled === 'done') return true;
+      if (settled === 'failed') return false;
+    }
+    // Final non-blocking check: the flush may have settled exactly at
+    // the deadline, but a still-pending flush must not hang the ask.
+    return (await Promise.race([
+      flush.then(() => true, () => false),
+      Promise.resolve(false),
+    ])) as boolean;
+  }
+
   private async waitForWatermark(): Promise<number> {
     const started = this.nowMs();
     let pending = 0;
@@ -230,19 +300,64 @@ export class AskService implements AskOperation {
     return pending;
   }
 
-  private async retrieve(question: string, scopes: ScopeRef[]): Promise<Claim[]> {
+  private async retrieve(
+    question: string,
+    scopes: ScopeRef[],
+    opts: { includeHistorical: boolean; limitations: string[] },
+  ): Promise<Claim[]> {
     const out: Claim[] = [];
+    const seenVersions = new Set<string>();
     const pushVersion = async (versionId: string) => {
+      if (seenVersions.has(versionId)) return;
+      seenVersions.add(versionId);
       try {
         const version = await this.store.getClaimVersion(versionId);
         if (version) out.push(claimFromVersion(version));
       } catch { /* candidate dropped */ }
     };
+    // Dense retrieval first (when configured): hits enter the same
+    // candidate pool as FTS hits, so freshness/eligibility, scope
+    // precedence dedup and history handling all apply identically.
+    // Failure degrades to FTS-only with an `embedding_unavailable`
+    // limitation; status is unchanged.
+    if (this.embeddings) {
+      try {
+        const embedded = await this.embeddings.embed({ texts: [question] });
+        const queryVector = embedded.vectors?.[0];
+        if (!queryVector || queryVector.length === 0 || !queryVector.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          throw new Error('invalid_embedding');
+        }
+        const model = this.embeddingModel ?? embedded.model;
+        // Per-scope tolerance mirrors FTS: one unregistered tier (e.g.
+        // a checkout not in the registry) must not degrade the whole
+        // dense pass when another tier searched successfully.
+        let anyScopeSearched = false;
+        for (const scope of scopes) {
+          try {
+            const hits = await this.store.searchVectors({
+              queryVector, scope, model, limit: 10, includeHistorical: opts.includeHistorical,
+            });
+            anyScopeSearched = true;
+            for (const hit of hits) await pushVersion(hit.version_id);
+          } catch { /* next (less specific) scope */ }
+        }
+        if (!anyScopeSearched && !opts.limitations.includes('embedding_unavailable')) {
+          opts.limitations.push('embedding_unavailable');
+        }
+      } catch {
+        if (!opts.limitations.includes('embedding_unavailable')) opts.limitations.push('embedding_unavailable');
+      }
+    }
+    // Query EVERY visible tier (checkout, branch, project). The store
+    // already expands a checkout request to its registered branch, but
+    // an explicit branch tier also serves when the checkout is not in
+    // the registry, and querying all tiers keeps branch claims visible
+    // even if the checkout registry branch is stale. Duplicates are
+    // deduped here; scope precedence is applied by the caller.
     for (const scope of scopes) {
       try {
         const hits = await this.store.searchText(question, scope, 10);
         for (const hit of hits) await pushVersion(hit.version_id);
-        break; // checkout scope served; do not widen needlessly
       } catch {
         // Fall through to the next (less specific) scope.
       }
@@ -253,14 +368,12 @@ export class AskService implements AskOperation {
       for (const scope of scopes) {
         try {
           for (const hit of await this.store.searchText(term, scope, 5)) await pushVersion(hit.version_id);
-          break;
         } catch { /* next scope */ }
       }
     }
     for (const scope of scopes) {
       try {
         out.push(...(await this.store.listRelated(scope, question)));
-        break;
       } catch { /* next scope */ }
     }
     for (const [subject, predicate] of probesFor(question)) {
@@ -268,7 +381,6 @@ export class AskService implements AskOperation {
         try {
           const current = await this.store.getClaimCurrent(subject, predicate, scope);
           if (current) out.push(current);
-          break;
         } catch { /* next scope */ }
       }
     }

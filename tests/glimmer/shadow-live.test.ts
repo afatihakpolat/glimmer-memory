@@ -59,10 +59,10 @@ describe('shadow live (127.0.0.1:4000 decisions, 127.0.0.1:8104 generative)', ()
 
     const summary = summarize(rows);
     // `/models` up does not guarantee classify success: the 8104 head
-    // returns typed `null_content` when reasoning consumes the token
-    // budget (llm.ts header). So per side: either some ok rows, or every
-    // row is a typed failure (never a crash / untyped throw). A
-    // probed-down side must be all typed failures.
+    // returns typed `null_content` only from context exhaustion
+    // (amendment 8 — no generation budget is sent). So per side: either
+    // some ok rows, or every row is a typed failure (never a crash /
+    // untyped throw). A probed-down side must be all typed failures.
     for (const [label, probedUp, side, outcomes] of [
       ['decisions', decisionsUp, summary.decisions, rows.map((r) => r.decisions)],
       ['generative', generativeUp, summary.generative, rows.map((r) => r.generative)],

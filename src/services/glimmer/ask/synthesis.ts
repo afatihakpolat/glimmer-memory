@@ -62,6 +62,10 @@ export function buildSynthesisPrompt(input: {
   historyClaims: Claim[];
   liveFacts: LiveFact[];
   sources: AskSource[];
+  /** Prompt-shaping target only (Scope v2 amendment 8): rendered as a
+   *  `~N token` instruction in the system prompt. Never sent as
+   *  `maxTokens` / `max_tokens` on the generate call. */
+  maxAnswerTokens?: number;
 }): { system: string; user: string } {
   const sourceById = new Map(input.sources.map((s) => [s.id, s]));
   const lines: string[] = [`Question: ${input.question}`, '', 'Evidence (only these may be cited):'];
@@ -75,14 +79,19 @@ export function buildSynthesisPrompt(input: {
     lines.push(`- [SOURCE id=${fact.id} kind=live_file locator=${fact.locator}] live file: ${fact.text}`);
   }
   void sourceById;
+  const system = [
+    'You are a researcher answering a project-memory question from the evidence only.',
+    'Reply with JSON only — no prose, no markdown fences.',
+    'Schema: {"answer": "<concise factual answer>", "used_source_ids": ["<ids from Evidence only>"], "limitations": ["<short limitation, may be empty>"]}.',
+    'Distinguish selected (decided) state from configured (live file) state, observed claims, and historical claims when those kinds are present.',
+    'Never invent a source id. If the evidence does not answer the question, say so in the answer and use an empty used_source_ids list.',
+  ];
+  // Prompt shaping only: a `~N` target in the prompt, not a generation cap.
+  if (typeof input.maxAnswerTokens === 'number' && Number.isFinite(input.maxAnswerTokens) && input.maxAnswerTokens > 0) {
+    system.push(`Keep the answer to about ~${input.maxAnswerTokens} tokens.`);
+  }
   return {
-    system: [
-      'You are a researcher answering a project-memory question from the evidence only.',
-      'Reply with JSON only — no prose, no markdown fences.',
-      'Schema: {"answer": "<concise factual answer>", "used_source_ids": ["<ids from Evidence only>"], "limitations": ["<short limitation, may be empty>"]}.',
-      'Distinguish selected (decided) state from configured (live file) state, observed claims, and historical claims when those kinds are present.',
-      'Never invent a source id. If the evidence does not answer the question, say so in the answer and use an empty used_source_ids list.',
-    ].join('\n'),
+    system: system.join('\n'),
     user: lines.join('\n'),
   };
 }
@@ -141,12 +150,14 @@ function kindMarkersPresent(claims: Claim[], historyClaims: Claim[], liveFacts: 
 
 export async function synthesize(
   llm: LlmEndpoint,
-  input: { question: string; claims: Claim[]; historyClaims: Claim[]; liveFacts: LiveFact[]; sources: AskSource[]; maxAnswerTokens: number },
+  input: { question: string; claims: Claim[]; historyClaims: Claim[]; liveFacts: LiveFact[]; sources: AskSource[]; maxAnswerTokens?: number },
 ): Promise<SynthesisResult> {
   const validIds = new Set(input.sources.map((s) => s.id));
   const { system, user } = buildSynthesisPrompt(input);
   try {
-    const result = await llm.generate({ role: 'researcher', system, user, maxTokens: input.maxAnswerTokens });
+    // No `maxTokens`: the ask budget reaches the model only as the
+    // `~N token` prompt instruction above (Scope v2 amendment 8).
+    const result = await llm.generate({ role: 'researcher', system, user });
     const parsed = parseSynthesis(result.text, validIds);
     if (!parsed) throw new Error('invalid_synthesis');
     if (parsed.usedSourceIds.length === 0 && input.sources.length > 0) throw new Error('no_sources_cited');

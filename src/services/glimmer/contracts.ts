@@ -14,6 +14,19 @@
  * `functionThreshold` pinned. All other shapes are unchanged; in
  * particular `schema_revision` stays 1.
  *
+ * Embeddings revision (Scope v2, task 15): `GlimmerConfig.embeddings`
+ * (LiteLLM :4000, default `text-embedding-v4`) and `BrainStore`
+ * vector methods `upsertEmbedding` / `searchVectors` (quantized BLOB).
+ *
+ * No-limits revision (Scope v2 amendment 8, task 12): all LLM generation
+ * floors/caps are removed. `DEFAULT_MIN_MAX_TOKENS_BY_ROLE` and
+ * `GlimmerConfig.llm.minMaxTokensByRole` are gone; `LlmGenerateRequest.maxTokens`
+ * is optional and the client omits `max_tokens` when it is unset, so
+ * generation runs to the model's own stopping/context bounds. Retained
+ * guardrails are the client timeout and strict output-schema validation;
+ * `content: null` is a typed failure only from context exhaustion. Ask
+ * answer length is prompt shaping only. `schema_revision` stays 1.
+ *
  * State rules (AGENTS.md / docs/architecture/state-machines.md): every
  * visible state has ONE definition here — a `as const` list whose derived
  * union is the type, plus a `Record<State, label>` table. Types, runtime
@@ -47,6 +60,15 @@ export interface EnvelopeEvent {
   project_id: string;
   checkout_id: string;
   head: string | null;
+  /**
+   * Branch the checkout was on at capture (`git branch --show-current`),
+   * or `null` for a detached HEAD / non-Git enrolment. Optional for
+   * backward compatibility with old producers that never set it; new
+   * capture always sets it via `toEnvelope` from server-side
+   * `ProjectResolution`. Brain scope rules treat a missing branch as
+   * detached (`null`), never as `'main'`.
+   */
+  branch?: string | null;
   workspace_revision: number;
   session_id: string;
   sequence: number;
@@ -248,24 +270,18 @@ export const LLM_ROLES = ['observer', 'writer', 'verifier', 'researcher', 'decid
 export type LlmRole = (typeof LLM_ROLES)[number];
 
 /**
- * Reasoning-token floors (Phase 0 report section 4): the 8104 endpoint
- * returns `content: null` when reasoning consumes the whole `max_tokens`
- * budget. Callers below a floor are raised to it; floors are configurable
- * via GlimmerConfig.llm.minMaxTokensByRole. Never parse `reasoning_content`.
+ * No generation floors or caps (Scope v2 amendment 8): `maxTokens` is
+ * optional, and when unset the client omits `max_tokens` entirely so the
+ * model generates to its own stopping/context bounds. A caller may still
+ * pass an explicit `maxTokens`, which is sent verbatim. Never parse
+ * `reasoning_content`. With no budget to consume, `content: null` now
+ * signals context exhaustion only (still a typed failure, see llm.ts).
  */
-export const DEFAULT_MIN_MAX_TOKENS_BY_ROLE: Record<LlmRole, number> = {
-  decider: 512,
-  observer: 1024,
-  writer: 1024,
-  verifier: 1024,
-  researcher: 1024,
-};
-
 export interface LlmGenerateRequest {
   role: LlmRole;
   system: string;
   user: string;
-  maxTokens: number;
+  maxTokens?: number;
   temperature?: number;
 }
 
@@ -298,6 +314,13 @@ export interface EmbedResult {
 
 export interface EmbeddingsEndpoint {
   embed(req: EmbedRequest): Promise<EmbedResult>;
+}
+
+/** OpenAI-compatible embeddings endpoint (LiteLLM, default :4000). */
+export interface EmbeddingsConfig {
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -493,6 +516,42 @@ export interface SearchHit {
   score?: number;
 }
 
+/** Store a (quantized) vector for one claim version. Upsert by (version_id, model). */
+export interface UpsertEmbeddingInput {
+  version_id: string;
+  model: string;
+  /** Must equal `vector.length`. */
+  dims: number;
+  vector: number[];
+}
+
+export interface SearchVectorsQuery {
+  queryVector: number[];
+  /** Request scope; the store expands it to visible scope tuples. */
+  scope: ScopeRef;
+  /** Optional extra request scopes (union, e.g. checkout + branch + project). */
+  scopes?: ScopeRef[];
+  /** Only rows stored for this exact model are considered. Required. */
+  model: string;
+  limit: number;
+  /** Include non-current / non-active (historical) versions. Default false. */
+  includeHistorical?: boolean;
+}
+
+export interface VectorSearchHit {
+  claim_id: string;
+  version_id: string;
+  revision: number;
+  statement: string;
+  /** Cosine similarity over dequantized vectors, in [-1, 1]. */
+  score: number;
+  model: string;
+  dims: number;
+  scope: ScopeRef;
+  trust_tier: TrustTier;
+  lifecycle: LifecycleState;
+}
+
 export interface BrainStore {
   registerProject(input: RegisterProjectInput): Promise<ProjectResolution>;
   resolveCheckout(input: ResolveCheckoutInput): Promise<ProjectResolution>;
@@ -514,6 +573,10 @@ export interface BrainStore {
   traverse(claimIds: string[], hops: number): Promise<TraversalResult>;
   /** FTS5 + exact identifier match, scope-filtered BEFORE the limit. */
   searchText(query: string, scopeFilter: ScopeRef, limit: number): Promise<SearchHit[]>;
+  /** Int8-quantized vector upsert for one version (V3 `scale` column). */
+  upsertEmbedding(input: UpsertEmbeddingInput): Promise<void>;
+  /** Dense cosine search over stored vectors, scope-filtered in SQL first. */
+  searchVectors(query: SearchVectorsQuery): Promise<VectorSearchHit[]>;
   setEligibility(input: SetEligibilityInput): Promise<void>;
   recordEvidence(input: EvidenceInput): Promise<EvidenceRecord>;
 }
@@ -581,8 +644,8 @@ export interface GlimmerConfig {
     baseUrl: string;
     model: string;
     timeoutMs: number;
-    minMaxTokensByRole: Record<LlmRole, number>;
   };
+  embeddings: EmbeddingsConfig;
   decision: {
     /** Phase 2 Step A (decision #4 / contract #5): `'decisions'` is the
      *  POST /v1/decisions System-1 endpoint; `'generative-llm'` is the

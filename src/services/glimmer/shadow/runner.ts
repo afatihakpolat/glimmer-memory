@@ -125,7 +125,6 @@ export function buildLiveShadowAdapters(env: GlimmerEnv = process.env): {
     baseUrl: config.llm.baseUrl,
     model: config.llm.model,
     timeoutMs: config.llm.timeoutMs,
-    minMaxTokensByRole: config.llm.minMaxTokensByRole,
   }));
   const generative = new GenerativeDecisionEndpoint({ llm: recording, model: config.llm.model });
 

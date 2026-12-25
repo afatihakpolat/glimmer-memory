@@ -102,10 +102,10 @@ describe('schema and registry', () => {
     const journal = s.db.prepare('PRAGMA journal_mode').get() as { journal_mode: string };
     expect(journal.journal_mode).toBe('wal');
     const version = s.db.prepare('SELECT MAX(version) AS v FROM schema_versions').get() as { v: number };
-    expect(version.v).toBe(1);
+    expect(version.v).toBe(3);
     const tables = (s.db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view')").all() as { name: string }[])
       .map((r) => r.name);
-    for (const expected of ['projects', 'checkouts', 'memories', 'memory_versions', 'evidence', 'version_evidence', 'relationships', 'dependencies', 'eligibility', 'transactions', 'index_jobs', 'embeddings', 'memories_fts']) {
+    for (const expected of ['projects', 'checkouts', 'memories', 'memory_versions', 'evidence', 'version_evidence', 'relationships', 'dependencies', 'eligibility', 'transactions', 'index_jobs', 'embeddings', 'memories_fts', 'file_dependencies']) {
       expect(tables).toContain(expected);
     }
     const embeddingsSql = (s.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'embeddings'").get() as { sql: string }).sql;

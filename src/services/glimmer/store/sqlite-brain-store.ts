@@ -23,6 +23,9 @@ import type {
   ScopeRef,
   SetEligibilityInput,
   SearchHit,
+  SearchVectorsQuery,
+  UpsertEmbeddingInput,
+  VectorSearchHit,
   TraversalResult,
   UpsertCheckoutRevisionInput,
 } from '../contracts.js';
@@ -42,6 +45,8 @@ import {
 } from './errors.js';
 import { applyBrainMigrations } from './schema.js';
 import { isScopeVisible, selectMostSpecific, validateScope, visibleScopes } from './scope.js';
+import { DEPENDENCY_KINDS } from './types.js';
+import type { DependencyKind, DependencyRecord, ListDependenciesQuery, RegisterDependencyInput } from './types.js';
 
 /**
  * SQLite BrainStore (task 3). Implements the canonical `BrainStore` from
@@ -155,6 +160,23 @@ interface EligibilityRow {
   eligible: number;
   reason: string;
   checked_at: string;
+}
+
+interface FileDependencyRow {
+  dependency_id: string;
+  claim_id: string;
+  version_id: string | null;
+  project_id: string | null;
+  checkout_id: string | null;
+  path: string;
+  symbol: string | null;
+  config_key: string | null;
+  fingerprint: string | null;
+  dependency_kind: string;
+  scope_kind: string;
+  scope_project_id: string | null;
+  scope_key: string | null;
+  created_at: string;
 }
 
 interface EvidenceRow {
@@ -711,6 +733,126 @@ export class SqliteBrainStore implements BrainStore {
   }
 
   // ---------------------------------------------------------------------
+  // Embeddings (task 15): int8-quantized BLOBs in the V1 `embeddings`
+  // table, dequantized via the V3 `scale` column. Scope filtering happens
+  // in SQL on the version's scope tuple before any cosine work; the
+  // model filter is also SQL. Only quantized rows with a scale are read.
+  // ---------------------------------------------------------------------
+
+  async upsertEmbedding(input: UpsertEmbeddingInput): Promise<void> {
+    const versionId = requireNonEmpty(input?.version_id, 'version_id');
+    const model = requireNonEmpty(input?.model, 'model');
+    if (!Array.isArray(input?.vector) || input.vector.length === 0) {
+      throw new StoreValidationError('vector must be a non-empty array');
+    }
+    if (!Number.isInteger(input.dims) || input.dims <= 0 || input.dims !== input.vector.length) {
+      throw new StoreValidationError('dims must equal vector.length');
+    }
+    if (!input.vector.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      throw new StoreValidationError('vector entries must be finite numbers');
+    }
+    const run = this.db.transaction(() => {
+      const version = this.loadVersion(versionId);
+      if (!version) throw new NotFoundError(`version ${versionId} not found`);
+      const { quantized, scale } = quantizeVector(input.vector);
+      this.db
+        .prepare(
+          `INSERT INTO embeddings (embedding_id, version_id, model, dim, vector, quantized, scale, scope_kind, scope_project_id, scope_key, created_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+           ON CONFLICT (version_id, model) DO UPDATE SET
+             dim = excluded.dim, vector = excluded.vector, quantized = 1,
+             scale = excluded.scale, scope_kind = excluded.scope_kind,
+             scope_project_id = excluded.scope_project_id, scope_key = excluded.scope_key,
+             created_at = excluded.created_at`,
+        )
+        .run(
+          uuid(), versionId, model, input.dims, Buffer.from(quantized), scale,
+          version.scope_kind, version.scope_project_id, version.scope_key, nowIso(),
+        );
+    });
+    run.immediate();
+  }
+
+  async searchVectors(query: SearchVectorsQuery): Promise<VectorSearchHit[]> {
+    if (!Array.isArray(query?.queryVector) || query.queryVector.length === 0) {
+      throw new StoreValidationError('queryVector must be a non-empty array');
+    }
+    if (!query.queryVector.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      throw new StoreValidationError('queryVector entries must be finite numbers');
+    }
+    const model = requireNonEmpty(query?.model, 'model');
+    if (!Number.isInteger(query.limit) || query.limit < 1) {
+      throw new StoreValidationError('limit must be a positive integer');
+    }
+    const requestScopes = query.scopes && query.scopes.length > 0 ? query.scopes : [query.scope];
+    // Dedup visible tuples across request scopes (checkout may expand
+    // to its registered branch; a branch/project tier may overlap).
+    const visibleByKey = new Map<string, ScopeRef>();
+    for (const requestScope of requestScopes) {
+      validateScope(requestScope);
+      const branch = requestScope.kind === 'checkout'
+        ? this.requireCheckoutBranch(requestScope.key as string)
+        : null;
+      for (const visible of visibleScopes(requestScope, branch)) {
+        visibleByKey.set(`${visible.kind}\0${visible.project_id ?? ''}\0${visible.key ?? ''}`, visible);
+      }
+    }
+    const visible = [...visibleByKey.values()];
+    // Qualified with `v.` (memory_versions): embeddings and memories also
+    // carry scope_* columns, so the unqualified helper clause would be
+    // ambiguous in this join.
+    const clause = visible.map(() => '(v.scope_kind = ? AND v.scope_project_id IS ? AND v.scope_key IS ?)').join(' OR ');
+    const params: (string | null)[] = [];
+    for (const s of visible) params.push(s.kind, s.project_id, s.key);
+    const currentFilter = query.includeHistorical
+      ? ''
+      : `AND m.current_version_id = v.version_id AND v.lifecycle_state = 'active' AND m.lifecycle_state = 'active'`;
+    const rows = this.db
+      .prepare(
+        `SELECT e.model AS e_model, e.dim AS e_dim, e.vector AS e_vector, e.scale AS e_scale,
+                v.version_id, v.memory_id, v.revision, v.statement,
+                v.scope_kind, v.scope_project_id, v.scope_key,
+                v.trust_tier, v.lifecycle_state
+         FROM embeddings e
+         JOIN memory_versions v ON v.version_id = e.version_id
+         JOIN memories m ON m.memory_id = v.memory_id
+         WHERE e.model = ? AND e.quantized = 1 AND e.scale IS NOT NULL AND e.vector IS NOT NULL
+           AND (${clause}) ${currentFilter}`,
+      )
+      .all(model, ...params) as {
+        e_model: string; e_dim: number | null; e_vector: Uint8Array; e_scale: number;
+        version_id: string; memory_id: string; revision: number; statement: string;
+        scope_kind: string; scope_project_id: string | null; scope_key: string | null;
+        trust_tier: string; lifecycle_state: string;
+      }[];
+    const scored: VectorSearchHit[] = [];
+    for (const row of rows) {
+      if (!Number.isInteger(row.e_dim) || (row.e_dim as number) <= 0) continue;
+      // Dim inconsistency (e.g. same model name remapped behind the
+      // proxy) is excluded, not scored 0: a stale row must not become
+      // a cited candidate or displace genuine hits.
+      if (row.e_dim !== query.queryVector.length) continue;
+      if (!row.e_scale || !Number.isFinite(row.e_scale) || row.e_scale <= 0) continue;
+      if (row.e_vector.length !== row.e_dim) continue;
+      const stored = dequantizeVector(row.e_vector, row.e_scale);
+      scored.push({
+        claim_id: row.memory_id,
+        version_id: row.version_id,
+        revision: row.revision,
+        statement: row.statement,
+        score: cosineSimilarity(query.queryVector, stored),
+        model: row.e_model,
+        dims: row.e_dim as number,
+        scope: scopeFromColumns(row.scope_kind, row.scope_project_id, row.scope_key),
+        trust_tier: row.trust_tier as VectorSearchHit['trust_tier'],
+        lifecycle: row.lifecycle_state as VectorSearchHit['lifecycle'],
+      });
+    }
+    scored.sort((a, b) => (b.score - a.score) || a.version_id.localeCompare(b.version_id));
+    return scored.slice(0, query.limit);
+  }
+
+  // ---------------------------------------------------------------------
   // Eligibility + evidence
   // ---------------------------------------------------------------------
 
@@ -769,6 +911,153 @@ export class SqliteBrainStore implements BrainStore {
       reason: row.reason,
       checked_at: row.checked_at,
     };
+  }
+
+  // ---------------------------------------------------------------------
+  // File dependencies (task 14, `DependencyStore` port in ./types.ts)
+  // ---------------------------------------------------------------------
+
+  /**
+   * Persist a claim -> file dependency (V2 `file_dependencies`).
+   * Upsert on `(claim_id, path, dependency_kind)`. Real claims must
+   * exist and match the supplied project/scope; synthetic `live:<path>`
+   * ids (ask dive) are accepted without a `memories` row — `claim_id`
+   * is deliberately FK-free in V2 (see schema.ts).
+   *
+   * Async signature for `BrainStore` parity, but the body is
+   * synchronous (single `BEGIN IMMEDIATE` transaction, no awaits), so
+   * callers that do not await it (e.g. `LiveDive`) still persist.
+   */
+  async registerDependency(input: RegisterDependencyInput): Promise<DependencyRecord> {
+    const run = this.db.transaction((): DependencyRecord => {
+      const claimId = requireNonEmpty(input?.claim_id, 'claim_id');
+      const rawPath = requireNonEmpty(input?.path, 'path');
+      const relPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+      if (!relPath || relPath.split('/').includes('..')) {
+        throw new StoreValidationError('path must be a non-empty root-relative path without .. segments');
+      }
+      const fingerprint = input.fingerprint ?? null;
+      if (fingerprint !== null && typeof fingerprint !== 'string') {
+        throw new StoreValidationError('fingerprint must be a string or null');
+      }
+      const symbol = input.symbol ?? null;
+      const configKey = input.config_key ?? null;
+      if (symbol !== null && (typeof symbol !== 'string' || symbol.length === 0)) {
+        throw new StoreValidationError('symbol must be a non-empty string or null');
+      }
+      if (configKey !== null && (typeof configKey !== 'string' || configKey.length === 0)) {
+        throw new StoreValidationError('config_key must be a non-empty string or null');
+      }
+      const kind: DependencyKind = input.dependency_kind ?? (symbol ? 'symbol' : configKey ? 'config' : 'file');
+      if (!DEPENDENCY_KINDS.includes(kind)) throw new StoreValidationError(`invalid dependency_kind: ${kind}`);
+      if (kind === 'symbol' && !symbol) throw new StoreValidationError('symbol dependency requires symbol');
+      if (kind === 'config' && !configKey) throw new StoreValidationError('config dependency requires config_key');
+
+      const synthetic = claimId.startsWith('live:');
+      const explicitProject = input.project_id !== undefined ? input.project_id : undefined;
+      if (explicitProject !== undefined && explicitProject !== null && (typeof explicitProject !== 'string' || explicitProject.length === 0)) {
+        throw new StoreValidationError('project_id must be a non-empty string or null');
+      }
+      if (input.checkout_id !== undefined && input.checkout_id !== null && (typeof input.checkout_id !== 'string' || input.checkout_id.length === 0)) {
+        throw new StoreValidationError('checkout_id must be a non-empty string or null');
+      }
+      if (input.scope) validateScope(input.scope);
+
+      let memory: MemoryRow | null = null;
+      if (!synthetic) {
+        memory = this.loadMemory(claimId);
+        if (!memory) throw new NotFoundError(`claim ${claimId} not found`);
+        if (input.scope && input.scope.project_id !== memory.project_id) {
+          throw new CrossProjectError(`dependency scope project ${input.scope.project_id} does not match claim project ${memory.project_id}`);
+        }
+        if (explicitProject !== undefined && explicitProject !== memory.project_id) {
+          throw new CrossProjectError(`dependency project ${explicitProject} does not match claim project ${memory.project_id}`);
+        }
+        if (input.version_id) {
+          const version = this.loadVersion(input.version_id);
+          if (!version || version.memory_id !== claimId) throw new NotFoundError(`version ${input.version_id} not found for claim ${claimId}`);
+        }
+      } else if (input.version_id) {
+        throw new StoreValidationError('synthetic live: dependencies have no version_id');
+      }
+      if (explicitProject !== undefined && input.scope && explicitProject !== null && input.scope.project_id !== null && explicitProject !== input.scope.project_id) {
+        throw new CrossProjectError(`dependency project_id ${explicitProject} does not match scope project ${input.scope.project_id}`);
+      }
+
+      const effectiveProjectId = explicitProject ?? input.scope?.project_id ?? (memory ? memory.project_id : null);
+      const effectiveCheckoutId = input.checkout_id ?? (input.scope?.kind === 'checkout' ? input.scope.key : null);
+      if (effectiveCheckoutId && !effectiveProjectId) {
+        throw new StoreValidationError('checkout_id requires a project_id');
+      }
+      if (input.scope?.kind === 'checkout' && input.checkout_id && input.checkout_id !== input.scope.key) {
+        throw new StoreValidationError('checkout_id does not match scope key');
+      }
+      const scope: ScopeRef = input.scope ?? (effectiveCheckoutId
+        ? { kind: 'checkout', project_id: effectiveProjectId, key: effectiveCheckoutId }
+        : effectiveProjectId
+          ? { kind: 'project', project_id: effectiveProjectId, key: null }
+          : { kind: 'global', project_id: null, key: null });
+      if (memory && input.scope === undefined && explicitProject === undefined) {
+        // No scope given for a real claim: anchor at the claim's project.
+        scope.project_id = memory.project_id;
+        if (memory.project_id === null) scope.kind = 'global';
+      }
+      const effectiveVersionId = synthetic
+        ? null
+        : input.version_id ?? (memory?.current_version_id ?? null);
+      const createdAt = input.created_at ?? nowIso();
+      const dependencyId = uuid();
+      this.db
+        .prepare(
+          `INSERT INTO file_dependencies (dependency_id, claim_id, version_id, project_id, checkout_id, path, symbol, config_key, fingerprint, dependency_kind, scope_kind, scope_project_id, scope_key, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (claim_id, path, dependency_kind) DO UPDATE SET
+             version_id = excluded.version_id, project_id = excluded.project_id, checkout_id = excluded.checkout_id,
+             symbol = excluded.symbol, config_key = excluded.config_key, fingerprint = excluded.fingerprint,
+             scope_kind = excluded.scope_kind, scope_project_id = excluded.scope_project_id, scope_key = excluded.scope_key,
+             created_at = excluded.created_at`,
+        )
+        .run(
+          dependencyId, claimId, effectiveVersionId, effectiveProjectId, effectiveCheckoutId, relPath,
+          symbol, configKey, fingerprint, kind, scope.kind, scope.project_id, scope.key, createdAt,
+        );
+      const row = this.db
+        .prepare('SELECT * FROM file_dependencies WHERE claim_id = ? AND path = ? AND dependency_kind = ?')
+        .get(claimId, relPath, kind) as FileDependencyRow;
+      return fileDependencyToRecord(row);
+    });
+    return run.immediate();
+  }
+
+  async listDependencies(query: ListDependenciesQuery = {}): Promise<DependencyRecord[]> {
+    const clauses: string[] = [];
+    const params: (string | null)[] = [];
+    if (query.claim_id !== undefined) {
+      clauses.push('claim_id = ?');
+      params.push(requireNonEmpty(query.claim_id, 'claim_id'));
+    }
+    if (query.project_id !== undefined) {
+      if (query.project_id === null) {
+        clauses.push('project_id IS NULL');
+      } else {
+        clauses.push('(project_id = ? OR project_id IS NULL)');
+        params.push(requireNonEmpty(query.project_id, 'project_id'));
+      }
+    }
+    if (query.checkout_id !== undefined) {
+      clauses.push('(checkout_id = ? OR checkout_id IS NULL)');
+      params.push(requireNonEmpty(query.checkout_id, 'checkout_id'));
+    }
+    if (query.paths !== undefined) {
+      if (!Array.isArray(query.paths) || query.paths.length === 0) throw new StoreValidationError('paths must be a non-empty array');
+      const normalized = query.paths.map((p) => requireNonEmpty(String(p).replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''), 'paths'));
+      clauses.push(`path IN (${normalized.map(() => '?').join(', ')})`);
+      params.push(...normalized);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM file_dependencies${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY created_at ASC, claim_id ASC, path ASC, dependency_kind ASC`)
+      .all(...params) as FileDependencyRow[];
+    return rows.map(fileDependencyToRecord);
   }
 
   async recordEvidence(input: EvidenceInput): Promise<EvidenceRecord> {
@@ -1322,6 +1611,23 @@ export class SqliteBrainStore implements BrainStore {
   }
 }
 
+function fileDependencyToRecord(row: FileDependencyRow): DependencyRecord {
+  return {
+    id: row.dependency_id,
+    claim_id: row.claim_id,
+    version_id: row.version_id,
+    path: row.path,
+    fingerprint: row.fingerprint,
+    scope: scopeFromColumns(row.scope_kind, row.scope_project_id, row.scope_key),
+    project_id: row.project_id,
+    checkout_id: row.checkout_id,
+    dependency_kind: row.dependency_kind as DependencyKind,
+    symbol: row.symbol,
+    config_key: row.config_key,
+    created_at: row.created_at,
+  };
+}
+
 function versionScope(version: VersionRow): ScopeRef {
   return scopeFromColumns(version.scope_kind, version.scope_project_id, version.scope_key);
 }
@@ -1350,6 +1656,38 @@ function toSearchHit(version: VersionRow, score: number): SearchHit {
     lifecycle: version.lifecycle_state as SearchHit['lifecycle'],
     score,
   };
+}
+
+/** int8 quantization: scale = maxAbs/127 (1 for the all-zero vector). */
+function quantizeVector(vector: readonly number[]): { quantized: Uint8Array; scale: number } {
+  const maxAbs = Math.max(...vector.map((v) => Math.abs(v)));
+  const scale = maxAbs > 0 ? maxAbs / 127 : 1;
+  const quantized = new Uint8Array(vector.length);
+  for (let i = 0; i < vector.length; i += 1) {
+    quantized[i] = Math.max(-127, Math.min(127, Math.round(vector[i]! / scale))) & 0xff;
+  }
+  return { quantized, scale };
+}
+
+function dequantizeVector(quantized: Uint8Array, scale: number): number[] {
+  return [...quantized].map((byte) => {
+    const signed = byte >= 128 ? byte - 256 : byte;
+    return signed * scale;
+  });
+}
+
+function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  if (a.length !== b.length || a.length === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    dot += a[i]! * b[i]!;
+    normA += a[i]! * a[i]!;
+    normB += b[i]! * b[i]!;
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
 function toProjectResolution(project: ProjectRow, checkout: CheckoutRow): ProjectResolution {

@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type {
   DecisionEndpoint, DecisionRequest, DecisionResult, LlmEndpoint,
-  LlmGenerateRequest, LlmGenerateResult, RouteQuestionResult,
+  LlmGenerateRequest, LlmGenerateResult, RouteQuestionResult, ScopeRef,
 } from '../../src/services/glimmer/contracts.js';
 import {
   createGlimmerRuntime, resetGlimmerRuntimeForTests,
@@ -239,7 +239,10 @@ describe('Section 1: PostgreSQL -> SQLite (deterministic fake gate)', () => {
     const decisionA = await runtime!.store.getClaimCurrent('database', 'selected', { kind: 'project', project_id: (await runtime!.resolveScope(repo)).project_id, key: null });
     expect(decisionA?.object).toBe('PostgreSQL');
     expect(decisionA?.trust_tier).toBe('solid');
-    const implA = await runtime!.store.getClaimCurrent('database', 'configured', { kind: 'project', project_id: decisionA!.scope.project_id!, key: null });
+    // Task 13 scope rule: implementation claims are checkout-scoped.
+    const resolvedA = await runtime!.resolveScope(repo);
+    const checkoutScopeA: ScopeRef = { kind: 'checkout', project_id: resolvedA.project_id, key: resolvedA.checkout_id };
+    const implA = await runtime!.store.getClaimCurrent('database', 'configured', checkoutScopeA);
     expect(implA?.object).toBe('PostgreSQL');
     expect(implA?.trust_tier).toBe('confirmed');
 
@@ -252,7 +255,7 @@ describe('Section 1: PostgreSQL -> SQLite (deterministic fake gate)', () => {
     expect(decisionB?.id).not.toBe(decisionA!.id);
     const oldVersion = await runtime!.store.getClaimVersion(decisionA!.id);
     expect(oldVersion?.lifecycle).toBe('superseded');
-    const implB = await runtime!.store.getClaimCurrent('database', 'configured', decisionA!.scope);
+    const implB = await runtime!.store.getClaimCurrent('database', 'configured', checkoutScopeA);
     expect(implB?.id).toBe(implA!.id);
     expect(implB?.object).toBe('PostgreSQL');
 

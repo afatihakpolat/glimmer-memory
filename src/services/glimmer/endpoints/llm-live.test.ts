@@ -4,12 +4,13 @@ import { LlmUnavailableError } from './errors.js';
 
 /**
  * ONE live smoke against the local 8104 endpoint (synthetic prompt only,
- * maxTokens 512 — the first non-null-content budget in Phase 0 §4.2).
+ * no `max_tokens` — amendment 8: generation runs to the model's own
+ * stopping/context bounds).
  * If the endpoint is down, this test records a skip instead of failing;
  * the mock-transport suite (llm.test.ts) remains the acceptance evidence.
  */
 describe('live smoke vs 127.0.0.1:8104', () => {
-  it('returns non-null content for a tiny synthetic prompt at maxTokens 512', async () => {
+  it('returns non-null content for a tiny synthetic prompt without max_tokens', async () => {
     const client = new OpenAiCompatibleLlmEndpoint({
       baseUrl: 'http://127.0.0.1:8104/v1',
       model: 'muse-glimmer-1.5-30b',
@@ -21,7 +22,6 @@ describe('live smoke vs 127.0.0.1:8104', () => {
         role: 'decider',
         system: 'Reply with OK only.',
         user: 'Say OK.',
-        maxTokens: 512,
       });
     } catch (err) {
       if (err instanceof LlmUnavailableError) {

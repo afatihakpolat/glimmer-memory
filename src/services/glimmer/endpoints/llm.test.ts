@@ -30,7 +30,7 @@ describe('OpenAiCompatibleLlmEndpoint', () => {
   it('POSTs to /chat/completions with system+user messages and never sends response_format', async () => {
     const { calls, fetchImpl } = captureFetch(() => okResponse('OK'));
     const result = await endpoint(fetchImpl).generate({
-      role: 'decider', system: 'sys', user: 'Say OK.', maxTokens: 512,
+      role: 'decider', system: 'sys', user: 'Say OK.',
     });
     expect(result.text).toBe('OK');
     expect(result.finish_reason).toBe('stop');
@@ -45,38 +45,39 @@ describe('OpenAiCompatibleLlmEndpoint', () => {
       { role: 'system', content: 'sys' },
       { role: 'user', content: 'Say OK.' },
     ]);
-    expect(body.max_tokens).toBe(512);
+    // Amendment 8: no generation limit — `max_tokens` is omitted
+    // entirely when `maxTokens` is unset.
+    expect(body).not.toHaveProperty('max_tokens');
   });
 
-  it('raises maxTokens below the role floor (decider 512, writer/verifier/researcher/observer 1024)', async () => {
+  it('omits max_tokens for every role when maxTokens is unset (no role floor)', async () => {
+    const { calls, fetchImpl } = captureFetch(() => okResponse('x'));
+    const client = endpoint(fetchImpl);
+    for (const role of ['decider', 'writer', 'verifier', 'researcher', 'observer'] as const) {
+      await client.generate({ role, system: 's', user: 'u' });
+    }
+    expect(calls).toHaveLength(5);
+    for (const call of calls) {
+      expect(JSON.parse(String(call.init?.body))).not.toHaveProperty('max_tokens');
+    }
+  });
+
+  it('sends an explicitly supplied maxTokens verbatim (no floor, no cap)', async () => {
     const { calls, fetchImpl } = captureFetch(() => okResponse('x'));
     const client = endpoint(fetchImpl);
     await client.generate({ role: 'decider', system: 's', user: 'u', maxTokens: 16 });
-    await client.generate({ role: 'writer', system: 's', user: 'u', maxTokens: 16 });
-    await client.generate({ role: 'researcher', system: 's', user: 'u', maxTokens: 512 });
-    await client.generate({ role: 'verifier', system: 's', user: 'u', maxTokens: 2048 });
+    await client.generate({ role: 'writer', system: 's', user: 'u', maxTokens: 2048 });
     const sent = calls.map((c) => JSON.parse(String(c.init?.body)).max_tokens);
-    expect(sent).toEqual([512, 1024, 1024, 2048]);
-  });
-
-  it('respects a configurable floor override', async () => {
-    const { calls, fetchImpl } = captureFetch(() => okResponse('x'));
-    const client = new OpenAiCompatibleLlmEndpoint({
-      baseUrl: 'http://127.0.0.1:8104/v1/', model: 'm', fetchImpl,
-      minMaxTokensByRole: { decider: 256 },
-    });
-    await client.generate({ role: 'decider', system: 's', user: 'u', maxTokens: 16 });
-    expect(calls[0]!.url).toBe('http://127.0.0.1:8104/v1/chat/completions');
-    expect(JSON.parse(String(calls[0]!.init?.body)).max_tokens).toBe(256);
+    expect(sent).toEqual([16, 2048]);
   });
 
   it('maps content:null to a typed, content-free LlmUnavailableError', async () => {
     const { fetchImpl } = captureFetch(() => okResponse(null, 'length'));
     await expect(endpoint(fetchImpl).generate({
-      role: 'decider', system: 'secret-system', user: 'secret-user', maxTokens: 512,
+      role: 'decider', system: 'secret-system', user: 'secret-user',
     })).rejects.toMatchObject({ name: 'LlmUnavailableError', code: 'null_content' });
     try {
-      await endpoint(fetchImpl).generate({ role: 'decider', system: 'secret-system', user: 'secret-user', maxTokens: 512 });
+      await endpoint(fetchImpl).generate({ role: 'decider', system: 'secret-system', user: 'secret-user' });
     } catch (err) {
       expect((err as Error).message).not.toContain('secret');
     }
@@ -85,7 +86,7 @@ describe('OpenAiCompatibleLlmEndpoint', () => {
   it('maps HTTP errors to http_<status> without reading the body', async () => {
     const { fetchImpl } = captureFetch(() => new Response('SECRET-BODY', { status: 400 }));
     try {
-      await endpoint(fetchImpl).generate({ role: 'decider', system: 's', user: 'u', maxTokens: 512 });
+      await endpoint(fetchImpl).generate({ role: 'decider', system: 's', user: 'u' });
       throw new Error('should have thrown');
     } catch (err) {
       expect(err).toBeInstanceOf(LlmUnavailableError);
@@ -97,7 +98,7 @@ describe('OpenAiCompatibleLlmEndpoint', () => {
   it('maps fetch rejection to unavailable and abort to timeout', async () => {
     const failing = (async () => { throw new TypeError('down'); }) as unknown as typeof fetch;
     await expect(endpoint(failing).generate({
-      role: 'decider', system: 's', user: 'u', maxTokens: 512,
+      role: 'decider', system: 's', user: 'u',
     })).rejects.toMatchObject({ code: 'unavailable' });
 
     // A fetch that only rejects when its signal aborts.
@@ -109,19 +110,19 @@ describe('OpenAiCompatibleLlmEndpoint', () => {
       baseUrl: 'http://127.0.0.1:8104/v1', model: 'm', timeoutMs: 10, fetchImpl: aborting,
     });
     await expect(client.generate({
-      role: 'decider', system: 's', user: 'u', maxTokens: 512,
+      role: 'decider', system: 's', user: 'u',
     })).rejects.toMatchObject({ code: 'timeout' });
   });
 
   it('maps malformed JSON and empty content to typed errors', async () => {
     const badJson = captureFetch(() => new Response('{nope', { status: 200 }));
     await expect(endpoint(badJson.fetchImpl).generate({
-      role: 'decider', system: 's', user: 'u', maxTokens: 512,
+      role: 'decider', system: 's', user: 'u',
     })).rejects.toMatchObject({ code: 'invalid_response' });
 
     const empty = captureFetch(() => okResponse(''));
     await expect(endpoint(empty.fetchImpl).generate({
-      role: 'decider', system: 's', user: 'u', maxTokens: 512,
+      role: 'decider', system: 's', user: 'u',
     })).rejects.toMatchObject({ code: 'null_content' });
   });
 });

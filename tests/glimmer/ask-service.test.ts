@@ -173,6 +173,10 @@ describe('AskService', () => {
     // Superseded decision is not cited as current.
     expect(ids).not.toContain(postgres.id);
     expect(llm.calls[0]?.role).toBe('researcher');
+    // Amendment 8: synthesis sends no `maxTokens`; the ~500-token ask
+    // budget reaches the model only as prompt shaping.
+    expect(llm.calls[0]).not.toHaveProperty('maxTokens');
+    expect(llm.calls[0]?.system).toContain('~500 tokens');
   });
 
   it('(b) modified config flips the implementation claim ineligible and the ask reflects the new live value', async () => {

@@ -1,7 +1,7 @@
 import { captureAccumulator, type CaptureAccumulator } from './accumulator.js';
 import { isGlimmerProjectMemoryEnabled } from './flag.js';
 import {
-  normalizeUserPromptInit, normalizeWorkerObservation, toEnvelope,
+  isAskProjectTool, normalizeUserPromptInit, normalizeWorkerObservation, toEnvelope,
 } from './envelope.js';
 import { resolveProject, type ResolveProjectDeps } from './project-resolution.js';
 import type { EnvelopeEvent, ProjectResolution } from './types.js';
@@ -19,7 +19,9 @@ import type { EnvelopeEvent, ProjectResolution } from './types.js';
 export type CaptureIngestResult =
   | { handled: false; reason: 'glimmer_disabled' }
   | { handled: true; captured: true; event: EnvelopeEvent }
-  | { handled: true; captured: false; reason: 'invalid' | 'unresolved_project' | 'duplicate' | 'dropped' | 'no_content' };
+  | { handled: true; captured: false; reason: 'invalid' | 'unresolved_project' | 'duplicate' | 'dropped' | 'no_content' | 'ask_project' };
+
+export { isAskProjectTool } from './envelope.js';
 
 export interface CaptureIngestDeps extends ResolveProjectDeps {
   accumulator?: CaptureAccumulator;
@@ -38,6 +40,14 @@ async function captureRaw(
   deps: CaptureIngestDeps,
 ): Promise<CaptureIngestResult> {
   if (!raw) return { handled: true, captured: false, reason: 'invalid' };
+  // F2 guard: ask_project tool traffic is Glimmer's own read path, not
+  // evidence. Dropping it here (counted, never enqueued) stops ask
+  // answers from being re-extracted as competing claims. Checked on
+  // the normalized tool name before any project resolution work.
+  if (raw.tool && isAskProjectTool(raw.tool.name)) {
+    (deps.accumulator ?? captureAccumulator).recordDrop('ask_project_tool');
+    return { handled: true, captured: false, reason: 'ask_project' };
+  }
   const resolution: ProjectResolution | null = await resolveProject(cwd, deps);
   if (!resolution) {
     // Exactly one drop, on the selected accumulator (recordDrop returns

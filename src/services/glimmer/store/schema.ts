@@ -16,7 +16,7 @@ import { SchemaNewerThanBinaryError } from './errors.js';
  * `superseded_by_version_id`, and reject DELETEs outright.
  */
 
-export const LATEST_BRAIN_SCHEMA_VERSION = 1;
+export const LATEST_BRAIN_SCHEMA_VERSION = 3;
 
 export interface BrainMigration {
   version: number;
@@ -32,7 +32,7 @@ const SCOPE_CHECK = `
   )
 `;
 
-const MIGRATION_V1: BrainMigration = {
+export const MIGRATION_V1: BrainMigration = {
   version: 1,
   name: 'initial_brain_schema',
   statements: [
@@ -248,7 +248,75 @@ const MIGRATION_V1: BrainMigration = {
   ],
 };
 
-export const BRAIN_MIGRATIONS: readonly BrainMigration[] = [MIGRATION_V1];
+/**
+ * V2 — persistent file-dependency registry for freshness (task 14).
+ *
+ * The V1 `dependencies` table is a claim-to-claim graph edge: both
+ * `source_version_id` and `target_version_id` are NOT NULL foreign keys
+ * into `memory_versions`, so it cannot anchor a claim to a workspace
+ * file, and it cannot represent synthetic `live:<path>` facts that have
+ * no claim row at all. V2 therefore adds a dedicated `file_dependencies`
+ * table and leaves `dependencies` untouched (existing link/DEPENDS_ON
+ * rows and their traversal behaviour are preserved).
+ *
+ * `claim_id` / `version_id` are deliberately plain TEXT with no FK:
+ * real claims are validated in `SqliteBrainStore.registerDependency`
+ * (unknown non-`live:` claims -> NotFoundError, cross-project scope ->
+ * CrossProjectError), while `live:<path>` synthetic ids from the ask
+ * dive are accepted without polluting `memories` with fake claim rows.
+ * `UNIQUE (claim_id, path, dependency_kind)` makes re-registration an
+ * upsert of the stored fingerprint/scope rather than a duplicate row.
+ * Only metadata (path, fingerprint, kind, scope) is persisted — never
+ * file contents or inference inputs.
+ */
+export const MIGRATION_V2: BrainMigration = {
+  version: 2,
+  name: 'persistent_file_dependencies',
+  statements: [
+    `CREATE TABLE IF NOT EXISTS file_dependencies (
+       dependency_id TEXT PRIMARY KEY,
+       claim_id TEXT NOT NULL,
+       version_id TEXT,
+       project_id TEXT,
+       checkout_id TEXT,
+       path TEXT NOT NULL,
+       symbol TEXT,
+       config_key TEXT,
+       fingerprint TEXT,
+       dependency_kind TEXT NOT NULL DEFAULT 'file' CHECK (dependency_kind IN ('file', 'symbol', 'config')),
+       scope_kind TEXT NOT NULL CHECK (scope_kind IN ('global', 'project', 'branch', 'checkout', 'task')),
+       scope_project_id TEXT,
+       scope_key TEXT,
+       created_at TEXT NOT NULL,
+       UNIQUE (claim_id, path, dependency_kind)
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_file_dependencies_project ON file_dependencies (project_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_file_dependencies_claim ON file_dependencies (claim_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_file_dependencies_checkout ON file_dependencies (checkout_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_file_dependencies_path ON file_dependencies (path)`,
+  ],
+};
+
+/**
+ * V3 — embedding quantization scale (task 15).
+ *
+ * The V1 `embeddings` table already stores `vector BLOB`, `dim`,
+ * `quantized` and scope columns, but has no way to dequantize an int8
+ * vector. This migration only adds a nullable `scale REAL` column and an
+ * index; existing V1/V2 rows are preserved untouched (their `scale` is
+ * NULL and they are skipped by `searchVectors`, which requires a
+ * quantized row with a scale).
+ */
+export const MIGRATION_V3: BrainMigration = {
+  version: 3,
+  name: 'embedding_quantization_scale',
+  statements: [
+    `ALTER TABLE embeddings ADD COLUMN scale REAL`,
+    `CREATE INDEX IF NOT EXISTS idx_embeddings_version_model ON embeddings (version_id, model)`,
+  ],
+};
+
+export const BRAIN_MIGRATIONS: readonly BrainMigration[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3];
 
 function readUserVersion(db: Database): number {
   const row = db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined;

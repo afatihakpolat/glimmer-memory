@@ -116,6 +116,18 @@ export interface ResolveProjectDeps {
 
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
+/**
+ * Branch lookups that failed outright (`git branch --show-current`
+ * exited non-zero). An empty stdout on exit 0 is a detached HEAD, not
+ * a failure, and is not counted. Resolution never guesses a branch
+ * (never `'main'`) when the lookup fails; it stamps `null`.
+ */
+let branchResolutionFailures = 0;
+
+export function getBranchResolutionFailures(): number {
+  return branchResolutionFailures;
+}
+
 export async function resolveProject(cwd: unknown, deps: ResolveProjectDeps = {}): Promise<ProjectResolution | null> {
   if (typeof cwd !== 'string' || !cwd.trim()) return null;
   const root = realPath(cwd);
@@ -159,6 +171,7 @@ export async function resolveProject(cwd: unknown, deps: ResolveProjectDeps = {}
   const headResult = runGit(['rev-parse', 'HEAD'], root);
   const head = headResult.status === 0 && SHA_RE.test(headResult.stdout.trim()) ? headResult.stdout.trim() : null;
   const branchResult = runGit(['branch', '--show-current'], root);
+  if (branchResult.status !== 0) branchResolutionFailures++;
   const branch = branchResult.status === 0 && branchResult.stdout.trim() ? branchResult.stdout.trim() : null;
   const statusResult = runGit(['status', '--porcelain'], root);
   const porcelain = statusResult.status === 0 ? statusResult.stdout : '';

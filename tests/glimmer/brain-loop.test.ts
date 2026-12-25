@@ -157,6 +157,9 @@ describe('BrainLoop', () => {
     const loop = new BrainLoop({ store: s, decision, llm });
     const outcome = await loop.processFlushBatch(batchOf([event]));
 
+    // Amendment 8: writer/verifier generate calls carry no token budget.
+    expect(llm.calls.length).toBeGreaterThan(0);
+    for (const call of llm.calls) expect(call).not.toHaveProperty('maxTokens');
     expect(outcome.committed).toBe(1);
     expect(outcome.conflicts).toBe(0);
     const current = await s.getClaimCurrent('database', 'uses', projectScope);
@@ -202,9 +205,15 @@ describe('BrainLoop', () => {
     const outcome = await loop.processFlushBatch(batchOf([event]));
 
     expect(outcome.committed).toBe(1);
-    const current = await s.getClaimCurrent('test:src/x.test.ts', 'status', projectScope);
-    expect(current?.object).toBe('failure');
-    expect(current?.trust_tier).toBe('confirmed'); // tool evidence
+    // Task 13 scope rule: failure claims are checkout-scoped (not
+    // project-normalized), so assert the stored version row directly.
+    const version = (s as SqliteBrainStore).db.prepare(
+      'SELECT object, trust_tier, scope_kind, scope_key FROM memory_versions WHERE subject = ? AND predicate = ?',
+    ).get('test:src/x.test.ts', 'status') as { object: string; trust_tier: string; scope_kind: string; scope_key: string | null };
+    expect(version.object).toBe('failure');
+    expect(version.trust_tier).toBe('confirmed'); // tool evidence
+    expect(version.scope_kind).toBe('checkout');
+    expect(version.scope_key).toBe(CHECKOUT);
 
     // Guard: an implementation claim for the same failure event is dropped.
     const event2 = makeEvent({

@@ -3,6 +3,7 @@
  * live in `../contracts.js` (#18, frozen) and are imported, never re-typed.
  */
 import type { ScopeRef } from '../contracts.js';
+import type { DependencyKind } from '../store/types.js';
 
 /** Server-resolved checkout context for a freshness check (task 7 supplies it). */
 export interface CheckoutContext {
@@ -43,6 +44,13 @@ export interface DependencyEntry {
   fingerprint: string | null;
   scope: ScopeRef;
   registered_at: string;
+  /** Store row id when loaded from / written to a DependencyStore. */
+  id?: string;
+  project_id?: string | null;
+  checkout_id?: string | null;
+  dependency_kind?: DependencyKind;
+  symbol?: string | null;
+  config_key?: string | null;
 }
 
 export interface FreshnessOutcome {

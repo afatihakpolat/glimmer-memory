@@ -22,6 +22,22 @@ export function estimateTokens(content: string): number {
   return Math.ceil(content.length / 4);
 }
 
+/**
+ * True when a tool name denotes the Glimmer `ask_project` tool itself
+ * (F2 guard). Mirrors the shape of `isRecursiveMemoryTool`
+ * (`src/shared/memory-retrieval-tools.ts`): the bare name, or the
+ * trailing segment of an MCP-namespaced name (`mcp__<server>__ask_project`,
+ * however the server segment is spelled). Only the final segment must
+ * be exactly `ask_project`, so `ask_project_extra` or `my_ask_project`
+ * do not match. Ask traffic must never be extracted into claims.
+ */
+export function isAskProjectTool(name: string | undefined | null): boolean {
+  if (!name) return false;
+  if (name === 'ask_project') return true;
+  const segments = name.split(/__|[.:/]/);
+  return segments.length > 1 && segments[segments.length - 1] === 'ask_project';
+}
+
 /** Deterministic workspace_revision from a dirty_revision hash (changes when HEAD/status changes). */
 export function workspaceRevisionFor(dirtyRevision: string): number {
   const parsed = Number.parseInt(dirtyRevision.slice(0, 8), 16);
@@ -39,6 +55,10 @@ export function toEnvelope(
     project_id: resolution.project_id,
     checkout_id: resolution.checkout_id,
     head: resolution.head,
+    // Branch comes only from server-side resolution (`git branch
+    // --show-current`); detached HEAD / non-Git enrolment is `null`,
+    // never a guessed `'main'`. Always set by new capture.
+    branch: resolution.branch ?? null,
     workspace_revision: opts.workspaceRevision ?? workspaceRevisionFor(resolution.dirty_revision),
     session_id: raw.session_id,
     sequence: opts.sequence ?? raw.sequence ?? 0,
@@ -63,6 +83,7 @@ export function isValidEnvelopeEvent(event: unknown): event is EnvelopeEvent {
     && typeof e.session_id === 'string' && e.session_id.length > 0
     && typeof e.content === 'string'
     && typeof e.kind === 'string' && e.kind.length > 0
+    && (e.branch === undefined || e.branch === null || typeof e.branch === 'string')
     && ENVELOPE_ACTORS.includes(e.actor as (typeof ENVELOPE_ACTORS)[number]);
 }
 

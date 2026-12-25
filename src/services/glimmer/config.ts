@@ -18,6 +18,9 @@
  *   GLIMMER_DECISION_MODEL     default gemini-decision-1
  *   GLIMMER_DECISION_TIMEOUT_MS default 3000
  *   GLIMMER_DECISION_FUNCTION_THRESHOLD default 0.5
+ *   GLIMMER_EMBEDDING_BASE_URL default http://127.0.0.1:4000/v1
+ *   GLIMMER_EMBEDDING_MODEL    default text-embedding-v4
+ *   GLIMMER_EMBEDDING_TIMEOUT_MS default 10000
  *   GLIMMER_DATA_DIR           else CLAUDE_MEM_DATA_DIR/glimmer, else
  *                              ~/.claude-mem/glimmer (separate from the
  *                              legacy ~/.claude-mem database)
@@ -30,10 +33,7 @@
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import {
-  DEFAULT_MIN_MAX_TOKENS_BY_ROLE,
-  type GlimmerConfig,
-} from './contracts.js';
+import type { GlimmerConfig } from './contracts.js';
 
 export type GlimmerEnv = Record<string, string | undefined>;
 
@@ -44,6 +44,9 @@ export const GLIMMER_DEFAULT_DECISION_BASE_URL = 'http://127.0.0.1:4000/v1';
 export const GLIMMER_DEFAULT_DECISION_MODEL = 'gemini-decision-1';
 export const GLIMMER_DEFAULT_DECISION_TIMEOUT_MS = 3_000;
 export const GLIMMER_DEFAULT_DECISION_FUNCTION_THRESHOLD = 0.5;
+export const GLIMMER_DEFAULT_EMBEDDING_BASE_URL = 'http://127.0.0.1:4000/v1';
+export const GLIMMER_DEFAULT_EMBEDDING_MODEL = 'text-embedding-v4';
+export const GLIMMER_DEFAULT_EMBEDDING_TIMEOUT_MS = 10_000;
 export const GLIMMER_SQLITE_FILENAME = 'glimmer.db';
 
 /** Content-free config failure: `code` only, never the env value. */
@@ -109,6 +112,16 @@ function parseDecisionFunctionThreshold(env: GlimmerEnv): number {
   return value;
 }
 
+function parseEmbeddingTimeoutMs(env: GlimmerEnv): number {
+  const raw = nonEmpty(env.GLIMMER_EMBEDDING_TIMEOUT_MS);
+  if (raw === undefined) return GLIMMER_DEFAULT_EMBEDDING_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new GlimmerConfigError('invalid_embedding_timeout');
+  }
+  return value;
+}
+
 export function loadGlimmerConfig(env: GlimmerEnv = process.env): GlimmerConfig {
   const dataDir = defaultDataDir(env);
 
@@ -116,14 +129,19 @@ export function loadGlimmerConfig(env: GlimmerEnv = process.env): GlimmerConfig 
     enabled: isGlimmerEnabled(env),
     dataDir,
     sqlitePath: join(dataDir, GLIMMER_SQLITE_FILENAME),
+    embeddings: {
+      baseUrl: stripTrailingSlashes(
+        nonEmpty(env.GLIMMER_EMBEDDING_BASE_URL) ?? GLIMMER_DEFAULT_EMBEDDING_BASE_URL,
+      ),
+      model: nonEmpty(env.GLIMMER_EMBEDDING_MODEL) ?? GLIMMER_DEFAULT_EMBEDDING_MODEL,
+      timeoutMs: parseEmbeddingTimeoutMs(env),
+    },
     llm: {
       baseUrl: stripTrailingSlashes(
         nonEmpty(env.GLIMMER_LLM_BASE_URL) ?? GLIMMER_DEFAULT_LLM_BASE_URL,
       ),
       model: nonEmpty(env.GLIMMER_LLM_MODEL) ?? GLIMMER_DEFAULT_LLM_MODEL,
       timeoutMs: GLIMMER_DEFAULT_LLM_TIMEOUT_MS,
-      // Copy: callers must not mutate the shared default record.
-      minMaxTokensByRole: { ...DEFAULT_MIN_MAX_TOKENS_BY_ROLE },
     },
     decision: {
       type: parseDecisionType(env),

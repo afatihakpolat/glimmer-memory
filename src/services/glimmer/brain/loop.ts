@@ -23,6 +23,9 @@
  *      event/session/tool_use_id + SHA-256 digest of the redacted,
  *      <=500-char excerpt. #18 `EvidenceInput` has no excerpt field,
  *      so the excerpt itself is NOT persisted — only its digest.
+ *   5b. Scope: after verifier admission, `resolveClaimScope`
+ *       (./scope-rule.ts) deterministically overrides the writer's
+ *       proposed scope_kind by claim type + envelope branch/checkout.
  *   6. Mutation ops via BrainStore.commitTransaction only. Create
  *      first; supersede in a follow-up commit (the store requires the
  *      superseding claim to already exist, so same-transaction
@@ -45,9 +48,11 @@ import type {
 } from '../contracts.js';
 import type { FlushBatch } from '../capture/types.js';
 import { StoreError } from '../store/errors.js';
+import { isAskProjectTool } from '../capture/envelope.js';
 import { isExplicitCorrection } from './correction.js';
 import { buildVerifierUser, buildWriterUser, VERIFIER_SYSTEM, WRITER_SYSTEM } from './prompts.js';
 import { evidenceKindForEvent, evidenceLocator, excerptDigest, hasToolEvidence } from './redact.js';
+import { resolveClaimScope } from './scope-rule.js';
 import { bumpDropped, emptyOutcome, type BatchOutcome, type BrainLoopConfig, type BrainLoopDeps } from './types.js';
 import {
   BrainValidationError, parseVerifierOutput, parseWriterOutput,
@@ -56,6 +61,24 @@ import {
 
 const ACTOR = 'brain-loop';
 const DEFAULT_HARD_LIFETIME_MS = 900_000;
+
+/**
+ * F2 guard: a user prompt that is an *ask instruction* rather than a
+ * statement about the project — it names `ask_project`, or it is an
+ * interrogative addressed to the system (question mark + interrogative
+ * opener). Such prompts must never become claims: extracting them
+ * manufactures competing decisions from the act of asking. Genuine
+ * decision statements ("I accept PostgreSQL…", "Switch to SQLite
+ * because…", corrections) are declarative and pass through.
+ */
+export function isAskSelfReference(event: EnvelopeEvent): boolean {
+  if (event.actor !== 'user') return false;
+  const content = event.content.trim();
+  if (!content) return false;
+  if (/ask[_-]project/i.test(content)) return true;
+  if (!content.includes('?')) return false;
+  return /^(which|what|why|how|when|where|who|whom|whose|did|do|does|is|are|was|were|can|could|should|would|has|have|had)\b/i.test(content);
+}
 const DEFAULT_MAX_ACCUMULATED_KEYS = 32;
 const DEFAULT_MAX_ACCUMULATED_EVENTS = 256;
 
@@ -68,11 +91,10 @@ export class BrainLoop {
   private readonly store: BrainStore;
   private readonly decision: BrainLoopDeps['decision'];
   private readonly llm: BrainLoopDeps['llm'];
+  private readonly embeddings?: BrainLoopDeps['embeddings'];
   private readonly hardLifetimeMs: number;
   private readonly maxAccumulatedKeys: number;
   private readonly maxAccumulatedEvents: number;
-  private readonly writerMaxTokens: number;
-  private readonly verifierMaxTokens: number;
   private readonly relatedLimit: number;
   private readonly nowMs: () => number;
   private readonly accumulated = new Map<string, AccumulatedEntry>();
@@ -81,12 +103,13 @@ export class BrainLoop {
     this.store = deps.store;
     this.decision = deps.decision;
     this.llm = deps.llm;
+    this.embeddings = deps.embeddings;
     const config: BrainLoopConfig = deps.config ?? {};
     this.hardLifetimeMs = config.hardLifetimeMs ?? DEFAULT_HARD_LIFETIME_MS;
     this.maxAccumulatedKeys = config.maxAccumulatedKeys ?? DEFAULT_MAX_ACCUMULATED_KEYS;
     this.maxAccumulatedEvents = config.maxAccumulatedEventsPerKey ?? DEFAULT_MAX_ACCUMULATED_EVENTS;
-    this.writerMaxTokens = config.writerMaxTokens ?? 1024;
-    this.verifierMaxTokens = config.verifierMaxTokens ?? 1024;
+    // No writer/verifier token budgets (Scope v2 amendment 8): generate
+    // calls omit `maxTokens`, so the client omits `max_tokens`.
     this.relatedLimit = config.relatedLimit ?? 5;
     this.nowMs = config.nowMs ?? (() => Date.now());
   }
@@ -106,6 +129,17 @@ export class BrainLoop {
     const scope: ScopeRef = { kind: 'project', project_id: batch.project_id, key: null };
     const processable: EnvelopeEvent[] = [];
     for (const event of batch.events) {
+      // F2 guards, before classification: ask_project tool traffic and
+      // ask-instruction user prompts are the read path talking about
+      // itself — counted drops, never claim evidence.
+      if (event.tool && isAskProjectTool(event.tool.name)) {
+        bumpDropped(outcome, 'ask_project_tool');
+        continue;
+      }
+      if (isAskSelfReference(event)) {
+        bumpDropped(outcome, 'ask_self_reference');
+        continue;
+      }
       const decision = await this.classify(event, outcome);
       if (decision === 'PROCESS' || decision === 'INVESTIGATE') {
         processable.push(event);
@@ -234,7 +268,7 @@ export class BrainLoop {
     try {
       ({ text } = await this.llm.generate({
         role: 'writer', system: WRITER_SYSTEM, user: buildWriterUser(events, related),
-        maxTokens: this.writerMaxTokens, temperature: 0,
+        temperature: 0,
       }));
     } catch {
       bumpDropped(outcome, 'writer_unavailable');
@@ -275,7 +309,7 @@ export class BrainLoop {
     try {
       ({ text } = await this.llm.generate({
         role: 'verifier', system: VERIFIER_SYSTEM, user: buildVerifierUser(claims, events, related),
-        maxTokens: this.verifierMaxTokens, temperature: 0,
+        temperature: 0,
       }));
     } catch {
       bumpDropped(outcome, 'verifier_unavailable');
@@ -296,7 +330,7 @@ export class BrainLoop {
 
   private async admit(
     claim: WriterClaim, index: number, verdict: VerifierVerdict,
-    eventsById: Map<string, EnvelopeEvent>, scope: ScopeRef, outcome: BatchOutcome,
+    eventsById: Map<string, EnvelopeEvent>, _scope: ScopeRef, outcome: BatchOutcome,
   ): Promise<void> {
     const evidenceEvents = claim.evidence_event_ids
       .map((id) => eventsById.get(id))
@@ -314,17 +348,22 @@ export class BrainLoop {
       bumpDropped(outcome, 'contradicted');
       return;
     }
+    // Deterministic scope rule (decision #4): applied AFTER verifier
+    // admission and BEFORE commit, overriding the writer's proposed
+    // scope_kind. The batch project scope is no longer forced onto
+    // branch/checkout claims.
+    const claimScope = resolveClaimScope(claim, evidenceEvents);
     if (verdict.verdict === 'insufficient') {
       const trustedSource = evidenceEvents.some((event) => event.actor === 'user' || event.actor === 'tool');
       if (!trustedSource) {
         bumpDropped(outcome, 'insufficient_assistant_only');
         return;
       }
-      await this.commitClaim(claim, index, 'tentative', evidenceEvents, scope, outcome, verdict);
+      await this.commitClaim(claim, index, 'tentative', evidenceEvents, claimScope, outcome, verdict);
       return;
     }
     const trust: TrustTier = hasToolEvidence(evidenceEvents) ? 'confirmed' : 'solid';
-    await this.commitClaim(claim, index, trust, evidenceEvents, scope, outcome, verdict);
+    await this.commitClaim(claim, index, trust, evidenceEvents, claimScope, outcome, verdict);
   }
 
   private async commitClaim(
@@ -400,9 +439,9 @@ export class BrainLoop {
           predicate: claim.predicate,
           object: claim.value,
           statement: claim.statement,
-          scope: claim.scope_kind === 'global'
-            ? { kind: 'global', project_id: null, key: null }
-            : { kind: 'project', project_id: scope.project_id, key: null },
+          // Already decided by resolveClaimScope (admit, post-verifier);
+          // the writer's scope_kind is deliberately not consulted here.
+          scope,
           trust_tier: trust,
           lifecycle: 'active',
         },
@@ -413,7 +452,37 @@ export class BrainLoop {
     const result = await this.commitWithRetry(input, null, outcome);
     if (!result) return false;
     outcome.committed++;
+    // Best-effort post-commit embedding: the commit stands either way.
+    const created = await this.lookupCurrent(claim, scope);
+    if (created && created.statement === claim.statement) {
+      await this.embedAfterCommit(created.version_id, created.statement, outcome);
+    }
     return true;
+  }
+
+  /**
+   * Embed one committed version statement and upsert its vector.
+   * Any failure (embed, validation, or store) only increments
+   * `embedding_unavailable` — it never fails the commit that preceded it.
+   */
+  private async embedAfterCommit(versionId: string, statement: string, outcome: BatchOutcome): Promise<void> {
+    if (!this.embeddings) return;
+    try {
+      const result = await this.embeddings.embed({ texts: [statement] });
+      const vector = result.vectors?.[0];
+      if (!vector || vector.length === 0 || !vector.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+        throw new Error('invalid_embedding');
+      }
+      await this.store.upsertEmbedding({
+        version_id: versionId,
+        model: result.model,
+        dims: vector.length,
+        vector,
+      });
+    } catch {
+      outcome.embedding_unavailable++;
+      bumpDropped(outcome, 'embedding_unavailable');
+    }
   }
 
   private async trySupersede(
@@ -479,6 +548,10 @@ export class BrainLoop {
     );
     if (!result) return false;
     outcome.reinforced++;
+    // Reinforce creates no new version; re-embed the current version's
+    // statement so its vector is refreshed for the same model.
+    const currentVersion = await this.store.getClaimVersion(targetId).catch(() => null);
+    if (currentVersion) await this.embedAfterCommit(currentVersion.id, currentVersion.statement, outcome);
     return true;
   }
 

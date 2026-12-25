@@ -11,13 +11,13 @@ import type { WriterClaim } from './validate.js';
 export const WRITER_SYSTEM = [
   'You are the writer head of a project-memory brain. Extract atomic claims from the evidence events below.',
   'Reply with JSON only — no prose, no markdown fences. Schema:',
-  '{"claims": [{"type": one of requirement|constraint|preference|decision|implementation|observation|experiment|failure|procedure|issue|task|milestone,',
+  '{"claims": [{"type": one of requirement|constraint|preference|decision|implementation|observation|experiment|failure|procedure|issue|task|milestone|discovery|proposal|question,',
   '"subject": short string, "predicate": short string, "value": concise object string, "statement": one sentence,',
-  '"scope_kind": "global"|"project", "evidence_event_ids": [event ids from the evidence only],',
+  '"scope_kind": "global"|"project"|"branch"|"checkout"|"task", "evidence_event_ids": [event ids from the evidence only],',
   '"relation_hint": optional "supersedes"|"reinforces"|"related", "supersedes_claim_id": optional existing claim id}]}',
   'Rules: one independently changeable fact per claim. Only use evidence_event_ids that were provided.',
   'A tool event with status "failure" must become type "failure" — never describe a failed tool run as an implementation success.',
-  'Use scope_kind "global" only for machine/user facts that are not project-specific; otherwise "project".',
+  'You propose scope_kind, but deterministic code decides the final scope by type after verification: decision/constraint and requirement/preference become project scope (requirement/preference keep "global" only for machine/user facts that are not project-specific); implementation/observation/failure/experiment become checkout scope; proposal/question become branch scope when the evidence event has a branch, otherwise project scope; discovery/procedure/issue/task/milestone become project scope unless you propose checkout/branch and the evidence is tool evidence. Propose the closest scope_kind; the code may override it.',
   'Set relation_hint "supersedes" only when the evidence explicitly replaces an existing related claim.',
 ].join('\n');
 
@@ -33,7 +33,7 @@ export const VERIFIER_SYSTEM = [
 
 function evidenceBlock(events: readonly EnvelopeEvent[]): string {
   return events.map((event) => [
-    `event_id=${event.event_id} actor=${event.actor} kind=${event.kind} agent=${event.agent}`,
+    `event_id=${event.event_id} actor=${event.actor} kind=${event.kind} agent=${event.agent} branch=${event.branch ?? 'detached'} checkout=${event.checkout_id}`,
     event.tool ? `tool=${event.tool.name} status=${event.tool.status ?? 'unknown'} tool_use_id=${event.tool.tool_use_id ?? ''}` : '',
     `content=${redactContent(event.content).slice(0, 4000)}`,
   ].filter(Boolean).join('\n')).join('\n---\n');

@@ -11,9 +11,8 @@ describe('loadGlimmerConfig', () => {
     expect(config.llm.baseUrl).toBe('http://127.0.0.1:8104/v1');
     expect(config.llm.model).toBe('muse-glimmer-1.5-30b');
     expect(config.llm.timeoutMs).toBe(60_000);
-    expect(config.llm.minMaxTokensByRole).toEqual({
-      decider: 512, observer: 1024, writer: 1024, verifier: 1024, researcher: 1024,
-    });
+    // Amendment 8: no per-role token floors/caps in config.
+    expect(config.llm).not.toHaveProperty('minMaxTokensByRole');
     // Phase 2 Step A (decision #4 / contract #5): decisions-primary
     // defaults — :4000/v1, gemini-decision-1, 3000ms, threshold 0.5.
     expect(config.decision).toEqual({
@@ -96,10 +95,10 @@ describe('loadGlimmerConfig', () => {
     expect(isGlimmerEnabled({})).toBe(false);
   });
 
-  it('does not mutate the shared token-floor defaults between loads', () => {
+  it('produces a fresh llm config object on every load (no shared mutable state)', () => {
     const first = loadGlimmerConfig({ GLIMMER_DATA_DIR: '/a' });
-    first.llm.minMaxTokensByRole.decider = 1;
+    first.llm.timeoutMs = 1;
     const second = loadGlimmerConfig({ GLIMMER_DATA_DIR: '/b' });
-    expect(second.llm.minMaxTokensByRole.decider).toBe(512);
+    expect(second.llm.timeoutMs).toBe(60_000);
   });
 });
