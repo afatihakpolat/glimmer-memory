@@ -166,23 +166,40 @@ export class LiveDive {
       return [];
     }
     const fingerprint = this.freshness?.fingerprintFile(realRoot, rel).fingerprint ?? null;
-    const lines = content.split(/\r?\n/).slice(0, this.config.maxLinesPerFile);
+    const allLines = content.split(/\r?\n/);
+    const lines = allLines.slice(0, this.config.maxLinesPerFile);
     const lowered = terms.map((t) => t.toLowerCase());
-    const matched: LiveFact[] = [];
-    for (let i = 0; i < lines.length && matched.length < this.config.maxFactLinesPerFile; i += 1) {
+    const isMatch = (text: string): boolean =>
+      lowered.length === 0 || lowered.some((t) => text.toLowerCase().includes(t));
+    const factFor = (i: number): LiveFact => ({
+      id: `live:${rel}:${i + 1}`,
+      path: rel,
+      line: i + 1,
+      text: lines[i]!.trim(),
+      fingerprint,
+      locator: `${rel}:${i + 1}`,
+    });
+    const matchIndices: number[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
       const text = lines[i]!.trim();
-      if (!text) continue;
-      const hits = lowered.length === 0 || lowered.some((t) => text.toLowerCase().includes(t));
-      if (!hits) continue;
-      matched.push({
-        id: `live:${rel}:${i + 1}`,
-        path: rel,
-        line: i + 1,
-        text,
-        fingerprint,
-        locator: `${rel}:${i + 1}`,
-      });
+      if (text && isMatch(text)) matchIndices.push(i);
     }
-    return matched;
+    if (allLines.length <= 200) {
+      // Small file: every non-empty line, matches first, cap 200.
+      const rest: number[] = [];
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i]!.trim() && !matchIndices.includes(i)) rest.push(i);
+      }
+      return [...matchIndices, ...rest].slice(0, 200).map(factFor);
+    }
+    // Large file: ±3-line context windows around the first
+    // maxFactLinesPerFile matches (previous match-count bound preserved).
+    const included = new Set<number>();
+    for (const m of matchIndices.slice(0, this.config.maxFactLinesPerFile)) {
+      for (let i = Math.max(0, m - 3); i <= Math.min(lines.length - 1, m + 3); i += 1) {
+        if (lines[i]!.trim()) included.add(i);
+      }
+    }
+    return [...included].sort((a, b) => a - b).map(factFor);
   }
 }

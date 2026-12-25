@@ -124,13 +124,13 @@ export interface DecisionsResponse {
 // shadow comparison).
 // ---------------------------------------------------------------------------
 
-export const DECISIONS_INSTRUCTION_TABLE_VERSION = 'v1' as const;
+export const DECISIONS_INSTRUCTION_TABLE_VERSION = 'v2' as const;
 
 export const DECISION_ACTION_INSTRUCTIONS =
   'Choose the attention action for this event: IGNORE for routine noise with no memory value, ' +
   'ACCUMULATE for context worth keeping without immediate processing, ' +
-  'PROCESS for an event worth extracting into memory now, or ' +
-  'INVESTIGATE when the event needs deeper follow-up before it can be trusted.';
+  'PROCESS only when the event makes a clear durable assertion (a decision, requirement, constraint, preference, failure, or implementation outcome) that can be extracted into memory now, or ' +
+  'INVESTIGATE when the event is ambiguous, the evidence is missing, or it needs research/follow-up before it can be trusted.';
 
 export const DECISION_FUNCTION_INSTRUCTIONS: Readonly<Record<InfoFunction, string>> =
   Object.freeze({
@@ -356,6 +356,17 @@ export interface DecisionsDecisionEndpointOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** Pick recognised finite usage fields from a decisions response; null when none. */
+function extractUsage(usage: unknown): { input_tokens?: number; output_tokens?: number; total_tokens?: number } | null {
+  if (!isPlainObject(usage)) return null;
+  const out: { input_tokens?: number; output_tokens?: number; total_tokens?: number } = {};
+  for (const key of ['input_tokens', 'output_tokens', 'total_tokens'] as const) {
+    const value = usage[key];
+    if (typeof value === 'number' && Number.isFinite(value)) out[key] = value;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 const DEFAULT_MODEL = 'gemini-decision-1';
 const DEFAULT_TIMEOUT_MS = 3_000;
 const DEFAULT_FUNCTION_THRESHOLD = 0.5;
@@ -485,6 +496,7 @@ export class DecisionsDecisionEndpoint implements DecisionEndpoint {
       model: response.model,
       schema_revision: this.schemaRevision,
       latency_ms: response.latency_ms,
+      ...(extractUsage(response.usage) !== null ? { usage: extractUsage(response.usage)! } : {}),
     };
   }
 

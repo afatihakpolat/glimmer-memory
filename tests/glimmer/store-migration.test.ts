@@ -58,8 +58,8 @@ describe('brain schema V1 -> V2 migration', () => {
     buildV1Database(dbPath);
 
     store = new SqliteBrainStore(dbPath);
-    expect((store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
-    expect((store.db.prepare('SELECT MAX(version) AS v FROM schema_versions').get() as { v: number }).v).toBe(3);
+    expect((store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(4);
+    expect((store.db.prepare('SELECT MAX(version) AS v FROM schema_versions').get() as { v: number }).v).toBe(4);
     const version = await store.getClaimVersion('ver-v1');
     expect(version).toMatchObject({ claim_id: 'claim-v1', statement: 'V1 claim survives migration.', lifecycle: 'active' });
     const eligibility = await store.getEligibility('claim-v1', projectScope, '1');
@@ -92,7 +92,7 @@ describe('brain schema V1 -> V2 migration', () => {
     store.close();
     store = null;
     store = new SqliteBrainStore(dbPath);
-    expect((store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
+    expect((store.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(4);
     expect(await store.listDependencies({ claim_id: 'live:config.yaml' })).toHaveLength(1);
   });
 });

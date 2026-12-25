@@ -1,7 +1,7 @@
 import { captureAccumulator, type CaptureAccumulator } from './accumulator.js';
 import { isGlimmerProjectMemoryEnabled } from './flag.js';
 import {
-  isAskProjectTool, normalizeUserPromptInit, normalizeWorkerObservation, toEnvelope,
+  isAskProjectDiscovery, isAskProjectTool, normalizeUserPromptInit, normalizeWorkerObservation, toEnvelope,
 } from './envelope.js';
 import { resolveProject, type ResolveProjectDeps } from './project-resolution.js';
 import type { EnvelopeEvent, ProjectResolution } from './types.js';
@@ -47,6 +47,12 @@ async function captureRaw(
   if (raw.tool && isAskProjectTool(raw.tool.name)) {
     (deps.accumulator ?? captureAccumulator).recordDrop('ask_project_tool');
     return { handled: true, captured: false, reason: 'ask_project' };
+  }
+  // D2: CodeMode search/execute output describing the ask_project
+  // signature is tool discovery, not evidence — drop before enqueue.
+  if (raw.tool && isAskProjectDiscovery({ tool: raw.tool, content: raw.content })) {
+    (deps.accumulator ?? captureAccumulator).recordDrop('ask_project_discovery');
+    return { handled: true, captured: false, reason: 'dropped' };
   }
   const resolution: ProjectResolution | null = await resolveProject(cwd, deps);
   if (!resolution) {

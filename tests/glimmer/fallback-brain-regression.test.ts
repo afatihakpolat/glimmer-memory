@@ -29,6 +29,7 @@ import { DecisionError, InvalidDecisionError } from '../../src/services/glimmer/
 
 const PROJECT = 'proj-fallback-brain';
 const CHECKOUT = 'checkout-fallback-brain';
+let registeredCheckout = CHECKOUT; // set from registerProject (D3 primary)
 const SESSION = 'session-fallback-brain';
 const projectScope: ScopeRef = { kind: 'project', project_id: PROJECT, key: null };
 
@@ -44,6 +45,7 @@ async function freshStore(): Promise<SqliteBrainStore> {
     project_id: PROJECT,
   });
   expect(res.project_id).toBe(PROJECT);
+  registeredCheckout = res.checkout_id;
   return store;
 }
 
@@ -64,7 +66,7 @@ function makeEvent(overrides: Partial<EnvelopeEvent> = {}): EnvelopeEvent {
     schema: 1,
     event_id: `evt-${eventCounter}`,
     project_id: PROJECT,
-    checkout_id: CHECKOUT,
+    checkout_id: registeredCheckout,
     head: 'abc123',
     workspace_revision: 1,
     session_id: SESSION,

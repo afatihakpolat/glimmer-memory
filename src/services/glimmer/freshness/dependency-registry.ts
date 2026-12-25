@@ -2,9 +2,9 @@
  * Dependency registry for freshness (task 14): store-backed, with an
  * in-memory cache as a read-through convenience only.
  *
- * The source of truth is the `DependencyStore` port (`../store/types.js`,
- * implemented by `SqliteBrainStore` against the V2 `file_dependencies`
- * table). The previous implementation was a process-local `Map` that
+ * The source of truth is the `DependencyStore` port (canonical in
+ * `../contracts.js`, implemented by `SqliteBrainStore` — via
+ * `BrainStore` — against the V2 `file_dependencies` table). The previous implementation was a process-local `Map` that
  * was lost on restart; `registerAndPersist` / `loadFromStore` now go
  * through the store so a fresh process re-discovers every dependency
  * via `listDependencies`. The sync cache methods (`register`,
@@ -14,7 +14,7 @@
  * when one is present. Synthetic `live:<path>` ids are stored the
  * same way as real claims (the store keeps `claim_id` FK-free).
  */
-import type { DependencyRecord, DependencyStore, ListDependenciesQuery } from '../store/types.js';
+import type { DependencyRecord, DependencyStore, ListDependenciesQuery } from '../contracts.js';
 import type { DependencyEntry } from './types.js';
 import { normalizeRelativePath } from './fingerprinter.js';
 

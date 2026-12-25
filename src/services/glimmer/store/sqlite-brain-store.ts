@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import {
+  DEPENDENCY_KINDS,
   EVIDENCE_KINDS,
   LIFECYCLE_STATES,
   RELATION_KINDS,
@@ -11,12 +12,16 @@ import type {
   ClaimVersion,
   CommitTransactionInput,
   CommitTransactionResult,
+  DependencyKind,
+  DependencyRecord,
   EligibilityRecord,
   EvidenceInput,
   EvidenceRecord,
+  ListDependenciesQuery,
   ListRelatedQuery,
   MutationOp,
   ProjectResolution,
+  RegisterDependencyInput,
   RegisterProjectInput,
   Relationship,
   ResolveCheckoutInput,
@@ -45,8 +50,6 @@ import {
 } from './errors.js';
 import { applyBrainMigrations } from './schema.js';
 import { isScopeVisible, selectMostSpecific, validateScope, visibleScopes } from './scope.js';
-import { DEPENDENCY_KINDS } from './types.js';
-import type { DependencyKind, DependencyRecord, ListDependenciesQuery, RegisterDependencyInput } from './types.js';
 
 /**
  * SQLite BrainStore (task 3). Implements the canonical `BrainStore` from
@@ -73,6 +76,40 @@ export interface SqliteBrainStoreOptions {
   database?: Database;
   /** Skip opening a file when `database` is supplied. */
   dbPath?: string;
+}
+
+/** One current, active claim version with no embedding for a model. */
+export interface MissingEmbeddingVersion {
+  claim_id: string;
+  version_id: string;
+  revision: number;
+  statement: string;
+  scope: ScopeRef;
+}
+
+/** One `index_jobs` row (V4 leased-job shape). */
+export interface IndexJobRecord {
+  job_id: string;
+  kind: string;
+  claim_id: string | null;
+  version_id: string | null;
+  payload_json: string;
+  status: string;
+  scope: ScopeRef | null;
+  job_key: string | null;
+  leased_by: string | null;
+  lease_expires_at: string | null;
+  attempts: number;
+  created_at: string;
+  updated_at: string | null;
+}
+
+export const EMBEDDING_JOB_KIND = 'embedding';
+export const EMBEDDING_JOB_MAX_ATTEMPTS = 3;
+export const EMBEDDING_LEASE_MS = 120_000;
+
+export function embeddingJobKey(versionId: string, model: string): string {
+  return `embedding:${versionId}:${model}`;
 }
 
 interface MemoryRow {
@@ -247,6 +284,42 @@ function claimFromRows(memory: MemoryRow, version: VersionRow): Claim {
   };
 }
 
+interface IndexJobRow {
+  job_id: string;
+  kind: string;
+  claim_id: string | null;
+  version_id: string | null;
+  payload_json: string;
+  status: string;
+  scope_kind: string | null;
+  scope_project_id: string | null;
+  scope_key: string | null;
+  created_at: string;
+  job_key: string | null;
+  leased_by: string | null;
+  lease_expires_at: string | null;
+  attempts: number;
+  updated_at: string | null;
+}
+
+function indexJobToRecord(row: IndexJobRow): IndexJobRecord {
+  return {
+    job_id: row.job_id,
+    kind: row.kind,
+    claim_id: row.claim_id,
+    version_id: row.version_id,
+    payload_json: row.payload_json,
+    status: row.status,
+    scope: row.scope_kind ? scopeFromColumns(row.scope_kind, row.scope_project_id, row.scope_key) : null,
+    job_key: row.job_key,
+    leased_by: row.leased_by,
+    lease_expires_at: row.lease_expires_at,
+    attempts: row.attempts,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
 function versionToClaimVersion(version: VersionRow): ClaimVersion {
   return {
     id: version.version_id,
@@ -384,6 +457,15 @@ export class SqliteBrainStore implements BrainStore {
       return toProjectResolution(project, updated);
     });
     return run.immediate();
+  }
+
+  async getPrimaryCheckoutId(projectId: string): Promise<string | null> {
+    // rowid = insertion order: created_at ties at ms resolution for
+    // rapid successive registrations, so it cannot define "first".
+    const row = this.db.prepare(
+      'SELECT checkout_id FROM checkouts WHERE project_id = ? ORDER BY rowid ASC LIMIT 1',
+    ).get(projectId) as { checkout_id: string } | null;
+    return row?.checkout_id ?? null;
   }
 
   async upsertCheckoutRevision(input: UpsertCheckoutRevisionInput): Promise<ProjectResolution> {
@@ -852,6 +934,48 @@ export class SqliteBrainStore implements BrainStore {
     return scored.slice(0, query.limit);
   }
 
+  /**
+   * Current, active claim versions with no embedding for `model`
+   * (committed claims only — superseded/invalidated/non-current
+   * versions are never returned). This is the backfill scan source:
+   * it reads already-committed rows, never capture events.
+   */
+  async listVersionsMissingEmbedding(model: string, limit: number): Promise<MissingEmbeddingVersion[]> {
+    const resolvedModel = requireNonEmpty(model, 'model');
+    if (!Number.isInteger(limit) || limit < 1) throw new StoreValidationError('limit must be a positive integer');
+    const rows = this.db
+      .prepare(
+        `SELECT m.memory_id AS claim_id, v.version_id, v.revision, v.statement,
+                v.scope_kind, v.scope_project_id, v.scope_key
+         FROM memories m
+         JOIN memory_versions v ON v.version_id = m.current_version_id
+         WHERE m.lifecycle_state = 'active' AND v.lifecycle_state = 'active' AND m.current_version_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.version_id = v.version_id AND e.model = ?)
+         ORDER BY m.created_at ASC, m.memory_id ASC
+         LIMIT ?`,
+      )
+      .all(resolvedModel, limit) as {
+      claim_id: string; version_id: string; revision: number; statement: string;
+      scope_kind: string; scope_project_id: string | null; scope_key: string | null;
+    }[];
+    return rows.map((r) => ({
+      claim_id: r.claim_id,
+      version_id: r.version_id,
+      revision: r.revision,
+      statement: r.statement,
+      scope: scopeFromColumns(r.scope_kind, r.scope_project_id, r.scope_key),
+    }));
+  }
+
+  /** Distinct stored dimensions for `model` (empty when none stored yet). */
+  async getEmbeddingDimsForModel(model: string): Promise<number[]> {
+    const resolvedModel = requireNonEmpty(model, 'model');
+    const rows = this.db
+      .prepare('SELECT DISTINCT dim FROM embeddings WHERE model = ? AND dim IS NOT NULL ORDER BY dim ASC')
+      .all(resolvedModel) as { dim: number }[];
+    return rows.map((r) => r.dim);
+  }
+
   // ---------------------------------------------------------------------
   // Eligibility + evidence
   // ---------------------------------------------------------------------
@@ -914,7 +1038,7 @@ export class SqliteBrainStore implements BrainStore {
   }
 
   // ---------------------------------------------------------------------
-  // File dependencies (task 14, `DependencyStore` port in ./types.ts)
+  // File dependencies (`DependencyStore`, folded into `BrainStore` by T8)
   // ---------------------------------------------------------------------
 
   /**
@@ -1066,10 +1190,137 @@ export class SqliteBrainStore implements BrainStore {
   }
 
   /** Test/inspection helper: committed index jobs (committed-only writes). */
-  async listIndexJobs(): Promise<{ job_id: string; kind: string; claim_id: string | null; version_id: string | null; status: string }[]> {
-    return this.db
-      .prepare('SELECT job_id, kind, claim_id, version_id, status FROM index_jobs ORDER BY created_at ASC, job_id ASC')
-      .all() as { job_id: string; kind: string; claim_id: string | null; version_id: string | null; status: string }[];
+  async listIndexJobs(): Promise<IndexJobRecord[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM index_jobs ORDER BY created_at ASC, job_id ASC')
+      .all() as (Record<string, unknown> & { job_id: string; kind: string; claim_id: string | null; version_id: string | null; status: string })[];
+    return rows.map((r) => indexJobToRecord(r as never));
+  }
+
+  async getIndexJob(jobId: string): Promise<IndexJobRecord | null> {
+    const row = this.db.prepare('SELECT * FROM index_jobs WHERE job_id = ?').get(jobId) as Record<string, unknown> | null;
+    return row ? indexJobToRecord(row as never) : null;
+  }
+
+  async getEmbeddingJobByKey(jobKey: string): Promise<IndexJobRecord | null> {
+    const row = this.db.prepare('SELECT * FROM index_jobs WHERE job_key = ?').get(requireNonEmpty(jobKey, 'job_key')) as Record<string, unknown> | null;
+    return row ? indexJobToRecord(row as never) : null;
+  }
+
+  /**
+   * Idempotently enqueue an `embedding` job for `(version_id, model)`.
+   * The unique `job_key` makes a second enqueue return the existing
+   * row (pending, running, completed or dead) instead of duplicating it.
+   */
+  async enqueueEmbeddingJob(input: { version_id: string; model: string }): Promise<IndexJobRecord> {
+    const versionId = requireNonEmpty(input?.version_id, 'version_id');
+    const model = requireNonEmpty(input?.model, 'model');
+    const run = this.db.transaction((): IndexJobRecord => {
+      const existing = this.db.prepare('SELECT * FROM index_jobs WHERE job_key = ?').get(embeddingJobKey(versionId, model)) as Record<string, unknown> | null;
+      if (existing) return indexJobToRecord(existing as never);
+      const version = this.loadVersion(versionId);
+      if (!version) throw new NotFoundError(`version ${versionId} not found`);
+      const ts = nowIso();
+      this.db
+        .prepare(
+          `INSERT INTO index_jobs (job_id, kind, claim_id, version_id, payload_json, status, scope_kind, scope_project_id, scope_key, created_at, job_key, leased_by, lease_expires_at, attempts, updated_at)
+           VALUES (?, 'embedding', ?, ?, ?, 'pending', ?, ?, ?, ?, ?, NULL, NULL, 0, NULL)`,
+        )
+        .run(uuid(), version.memory_id, versionId, JSON.stringify({ model }), version.scope_kind, version.scope_project_id, version.scope_key, ts, embeddingJobKey(versionId, model));
+      const created = this.db.prepare('SELECT * FROM index_jobs WHERE job_key = ?').get(embeddingJobKey(versionId, model)) as Record<string, unknown>;
+      return indexJobToRecord(created as never);
+    });
+    return run.immediate();
+  }
+
+  /**
+   * Lease one claimable `embedding` job (BEGIN IMMEDIATE): the oldest
+   * `pending` job, or a `running` job whose lease has expired, becomes
+   * `running` with `leased_by = workerId`, `lease_expires_at = now +
+   * leaseMs`, and `attempts + 1`. Expired `running` jobs already at
+   * `maxAttempts` are swept to `dead` first. Returns null when nothing
+   * is claimable (e.g. another worker holds the lease).
+   */
+  async claimNextEmbeddingJob(
+    workerId: string,
+    options?: { leaseMs?: number; maxAttempts?: number; now?: Date; excludeJobIds?: readonly string[] },
+  ): Promise<IndexJobRecord | null> {
+    const worker = requireNonEmpty(workerId, 'workerId');
+    const leaseMs = options?.leaseMs ?? EMBEDDING_LEASE_MS;
+    if (!Number.isFinite(leaseMs) || leaseMs <= 0) throw new StoreValidationError('leaseMs must be positive');
+    const maxAttempts = options?.maxAttempts ?? EMBEDDING_JOB_MAX_ATTEMPTS;
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1) throw new StoreValidationError('maxAttempts must be a positive integer');
+    const excluded = [...new Set(options?.excludeJobIds ?? [])].filter(Boolean);
+    const now = options?.now ?? new Date();
+    const nowIsoValue = now.toISOString();
+    const leaseExpiresAt = new Date(now.getTime() + leaseMs).toISOString();
+    const run = this.db.transaction((): IndexJobRecord | null => {
+      this.db
+        .prepare(
+          `UPDATE index_jobs SET status = 'dead', leased_by = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE kind = 'embedding' AND status = 'running' AND lease_expires_at IS NOT NULL
+             AND lease_expires_at <= ? AND attempts >= ?`,
+        )
+        .run(nowIsoValue, nowIsoValue, maxAttempts);
+      const excludeClause = excluded.length > 0 ? ` AND job_id NOT IN (${excluded.map(() => '?').join(', ')})` : '';
+      const candidate = this.db
+        .prepare(
+          `SELECT * FROM index_jobs
+           WHERE kind = 'embedding' AND attempts < ?${excludeClause}
+             AND (status = 'pending' OR (status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
+           ORDER BY created_at ASC, job_id ASC LIMIT 1`,
+        )
+        .get(maxAttempts, ...excluded, nowIsoValue) as Record<string, unknown> | null;
+      if (!candidate) return null;
+      const changed = this.db
+        .prepare(
+          `UPDATE index_jobs SET status = 'running', leased_by = ?, lease_expires_at = ?, attempts = attempts + 1, updated_at = ?
+           WHERE job_id = ? AND attempts < ?
+             AND (status = 'pending' OR (status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))`,
+        )
+        .run(worker, leaseExpiresAt, nowIsoValue, candidate.job_id as string, maxAttempts, nowIsoValue);
+      if (changed.changes !== 1) return null;
+      const updated = this.db.prepare('SELECT * FROM index_jobs WHERE job_id = ?').get(candidate.job_id as string) as Record<string, unknown>;
+      return indexJobToRecord(updated as never);
+    });
+    return run.immediate();
+  }
+
+  /** Mark a leased job completed, clearing its lease. False when not held by `workerId`. */
+  async completeEmbeddingJob(jobId: string, workerId: string): Promise<boolean> {
+    const id = requireNonEmpty(jobId, 'job_id');
+    const worker = requireNonEmpty(workerId, 'workerId');
+    const changed = this.db
+      .prepare(
+        `UPDATE index_jobs SET status = 'completed', leased_by = NULL, lease_expires_at = NULL, updated_at = ?
+         WHERE job_id = ? AND kind = 'embedding' AND status = 'running' AND leased_by = ?`,
+      )
+      .run(nowIso(), id, worker);
+    return changed.changes === 1;
+  }
+
+  /**
+   * Release a leased job after a failure: back to `pending` (lease
+   * cleared) while attempts remain, or `dead` once `attempts >=
+   * maxAttempts`. Returns the resulting status, or null when the job
+   * is not currently leased by `workerId`.
+   */
+  async failEmbeddingJob(jobId: string, workerId: string, maxAttempts: number = EMBEDDING_JOB_MAX_ATTEMPTS): Promise<'pending' | 'dead' | null> {
+    const id = requireNonEmpty(jobId, 'job_id');
+    const worker = requireNonEmpty(workerId, 'workerId');
+    const run = this.db.transaction((): 'pending' | 'dead' | null => {
+      const row = this.db.prepare('SELECT * FROM index_jobs WHERE job_id = ?').get(id) as Record<string, unknown> | null;
+      if (!row || row.kind !== 'embedding' || row.status !== 'running' || row.leased_by !== worker) return null;
+      const next: 'pending' | 'dead' = (row.attempts as number) >= maxAttempts ? 'dead' : 'pending';
+      this.db
+        .prepare(
+          `UPDATE index_jobs SET status = ?, leased_by = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE job_id = ? AND status = 'running' AND leased_by = ?`,
+        )
+        .run(next, nowIso(), id, worker);
+      return next;
+    });
+    return run.immediate();
   }
 
   // ---------------------------------------------------------------------

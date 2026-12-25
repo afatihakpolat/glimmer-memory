@@ -2,8 +2,7 @@
  * Freshness local shapes. Canonical types (BrainStore, Claim, ScopeRef)
  * live in `../contracts.js` (#18, frozen) and are imported, never re-typed.
  */
-import type { ScopeRef } from '../contracts.js';
-import type { DependencyKind } from '../store/types.js';
+import type { DependencyKind, ScopeRef } from '../contracts.js';
 
 /** Server-resolved checkout context for a freshness check (task 7 supplies it). */
 export interface CheckoutContext {

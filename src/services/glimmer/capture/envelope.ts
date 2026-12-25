@@ -38,6 +38,29 @@ export function isAskProjectTool(name: string | undefined | null): boolean {
   return segments.length > 1 && segments[segments.length - 1] === 'ask_project';
 }
 
+/** Schema/signature words that mark tool-discovery text about `ask_project`. */
+export const ASK_PROJECT_SIGNATURE_WORDS = ['required_parameter', 'return_type', 'optional_parameter'] as const;
+
+export function containsAskProjectSignature(content: string): boolean {
+  if (/tools\[["']claude-mem["']\]\.ask_project/.test(content)) return true;
+  if (!/ask[_-]project/i.test(content)) return false;
+  return ASK_PROJECT_SIGNATURE_WORDS.some((word) => content.toLowerCase().includes(word));
+}
+
+/** True when a tool event is CodeMode discovery (`search`/`execute`)
+ *  describing the `ask_project` tool signature — the read path talking
+ *  about itself (D2), not project evidence. */
+export function isAskProjectDiscovery(input: {
+  tool?: { name?: string | null } | null; content?: string | null;
+}): boolean {
+  const name = input.tool?.name;
+  if (!name || !input.content) return false;
+  const segments = name.split(/__|[.:/]/);
+  const last = segments[segments.length - 1] ?? '';
+  if (!/^(search|execute)$/i.test(last)) return false;
+  return containsAskProjectSignature(input.content);
+}
+
 /** Deterministic workspace_revision from a dirty_revision hash (changes when HEAD/status changes). */
 export function workspaceRevisionFor(dirtyRevision: string): number {
   const parsed = Number.parseInt(dirtyRevision.slice(0, 8), 16);

@@ -139,6 +139,8 @@ export interface ServerOptions {
   getMeaningSearchStatus?: () => Promise<MeaningSearchStatus> | undefined;
   preBodyParserRoutes?: RouteHandler[];
   getQueueHealth?: () => ObservationQueueHealth | null | Promise<ObservationQueueHealth | null>;
+  /** Glimmer decision/brain counters (counts only) for /api/health; absent => field omitted. */
+  getGlimmerCounters?: () => unknown | Promise<unknown>;
   // #2572 — when true, install a minimal set of hardening response headers
   // (the same headers helmet's defaults emit) before any route runs. Opt-in so
   // the in-plugin worker runtime is unchanged; the server runtime sets it.
@@ -546,6 +548,9 @@ export class Server {
         ? this.options.getDependencyHealth()
         : snapshotDependencyHealth();
       const probeQueue = probeQueueHealth(queueHealth);
+      const glimmerCounters = this.options.getGlimmerCounters
+        ? await this.options.getGlimmerCounters()
+        : undefined;
       res.status(queueDegraded ? 503 : 200).json({
         status: queueDegraded ? 'degraded' : 'ok',
         ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
@@ -564,6 +569,7 @@ export class Server {
         ai: { provider: this.options.getAiStatus().provider },
         dependencies: probeDependencies(dependencyHealth),
         rateLimits: globalRateLimitStore.getMostRecentByWindow(),
+        ...(glimmerCounters !== undefined ? { glimmer: glimmerCounters } : {}),
         ...(probeQueue ? { queue: probeQueue } : {}),
       });
     });

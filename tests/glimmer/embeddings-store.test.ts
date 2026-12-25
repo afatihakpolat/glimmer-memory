@@ -48,10 +48,10 @@ async function createClaim(s: SqliteBrainStore, subject: string, statement: stri
 }
 
 describe('embeddings store', () => {
-  it('migrates to V3 and upserts int8-quantized vectors with a stored scale', async () => {
+  it('migrates to V4 and upserts int8-quantized vectors with a stored scale', async () => {
     const s = fresh();
     const version = (s.db.prepare('SELECT MAX(version) AS v FROM schema_versions').get() as { v: number }).v;
-    expect(version).toBe(3);
+    expect(version).toBe(4);
     await s.registerProject({ root: path.join(tempDir!, 'p'), git_common_dir: path.join(tempDir!, 'p', '.git'), project_id: PROJECT });
     const claim = await createClaim(s, 'database', 'We use SQLite.', projectScope(PROJECT));
     await s.upsertEmbedding({ version_id: claim.version_id, model: MODEL, dims: 3, vector: [1, 0.5, -0.25] });

@@ -24,6 +24,7 @@ import { SqliteBrainStore } from '../../src/services/glimmer/store/sqlite-brain-
 
 const PROJECT = 'proj-ask-pollution';
 const CHECKOUT = 'checkout-ask-pollution';
+let registeredCheckout = CHECKOUT; // set from registerProject (D3 primary)
 const SESSION = 'session-ask-pollution';
 const projectScope: ScopeRef = { kind: 'project', project_id: PROJECT, key: null };
 
@@ -117,7 +118,7 @@ function makeEvent(overrides: Partial<EnvelopeEvent> = {}): EnvelopeEvent {
     schema: 1,
     event_id: `evt-${eventCounter}`,
     project_id: PROJECT,
-    checkout_id: CHECKOUT,
+    checkout_id: registeredCheckout,
     head: 'abc123',
     workspace_revision: 1,
     session_id: SESSION,
@@ -164,10 +165,11 @@ class FakeLlm implements LlmEndpoint {
 
 async function freshStore(): Promise<SqliteBrainStore> {
   store = new SqliteBrainStore(path.join(tempRoot!, 'brain.db'));
-  await store.registerProject({
+  const res = await store.registerProject({
     root: path.join(tempRoot!, 'project'), git_common_dir: path.join(tempRoot!, 'project', '.git'),
     project_id: PROJECT,
   });
+  registeredCheckout = res.checkout_id;
   return store;
 }
 

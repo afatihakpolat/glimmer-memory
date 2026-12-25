@@ -488,6 +488,19 @@ function collectFromValue(value: unknown, out: string[]): void {
   if (isRecord(value.hit)) collectFromValue(value.hit, out);
 }
 
+/** Daemon hit header: `#N <path>:<line>-<line>` / `#N <path>:<line>` /
+ *  `#N <path>` (paths may be Windows absolute or indexed-root-relative,
+ *  backslash or forward separators). Returns the path, or null. */
+export function parseDaemonHitHeader(line: string): string | null {
+  const drive = line.match(/^#\d+\s+([A-Za-z]:[\\/]\S+?):\d+(?:-\d+)?(?:\s|$)/);
+  if (drive) return drive[1]!;
+  const ranged = line.match(/^#\d+\s+(\S+?):\d+(?:-\d+)?(?:\s|$)/);
+  if (ranged && /[\\/]/.test(ranged[1]!) || ranged && /\.[A-Za-z0-9]{1,8}$/.test(ranged[1]!)) return ranged[1]!;
+  const bare = line.match(/^#\d+\s+(\S+)(?:\s|$)/);
+  if (bare && (/[\\/]/.test(bare[1]!) || /\.[A-Za-z0-9]{1,8}$/.test(bare[1]!))) return bare[1]!;
+  return null;
+}
+
 function collectFromContentText(text: string, out: string[]): void {
   const trimmed = text.trim();
   if (!trimmed) return;
@@ -496,16 +509,28 @@ function collectFromContentText(text: string, out: string[]): void {
     collectFromValue(parsed, out);
     return;
   } catch {
-    // Not JSON: accept only conservative path-like lines
-    // (`path:line: ...` or a bare path), never snippet prose.
+    // Not JSON: daemon markdown headers first (rank order = line order),
+    // then conservative path-like lines (`path:line: ...` or a bare
+    // path), never snippet prose.
+    // Ranged headers first, globally: raw daemon heads may join hits
+    // with spaces instead of newlines (benchmark §0 head).
+    for (const match of trimmed.matchAll(/#\d+\s+([A-Za-z]:[\\/][^\s:]+(?:[\\/][^\s:]+)*|\S+?):\d+(?:-\d+)?(?=\s|$)/g)) {
+      out.push(match[1]!.replace(/\\/g, '/'));
+    }
     for (const line of trimmed.split(/\r?\n/)) {
+      if (/^#\d+\s+\S+:\d+/.test(line)) continue; // ranged header: handled above
+      const header = parseDaemonHitHeader(line);
+      if (header) {
+        out.push(header.replace(/\\/g, '/'));
+        continue;
+      }
       const withLine = line.match(/^(.+?):\d+:\s/);
-      if (withLine) {
-        out.push(withLine[1]!);
+      if (withLine && (/[\\/]/.test(withLine[1]!) || /\.[A-Za-z0-9]{1,8}$/.test(withLine[1]!))) {
+        out.push(withLine[1]!.replace(/\\/g, '/'));
         continue;
       }
       const bare = line.match(/^([A-Za-z]:[\\/][^\s]+|\.?[^\s]*[\\/][^\s]+|[^\s]+\.[A-Za-z0-9]{1,8})$/);
-      if (bare) out.push(bare[1]!);
+      if (bare) out.push(bare[1]!.replace(/\\/g, '/'));
     }
   }
 }
@@ -513,23 +538,38 @@ function collectFromContentText(text: string, out: string[]): void {
 /**
  * Extract candidate file paths from a `tools/call` result, from
  * `structuredContent`, from `content[].text` (JSON when parseable),
- * or from a bare result payload. Returns unfiltered candidates;
- * containment filtering happens in `filterPathsInsideRoot`.
+ * or from a bare result payload. Rank order is preserved (first
+ * occurrence wins). When `root` is given, relative candidates are
+ * resolved against it (daemon paths are indexed-root-relative; the
+ * query root is the indexed root in the served-path proof); absolute
+ * candidates pass through. Containment filtering still happens in
+ * `filterPathsInsideRoot`.
  */
-export function extractResultPaths(result: unknown): string[] {
+export function extractResultPaths(result: unknown, root?: string): string[] {
   const out: string[] = [];
   if (!isRecord(result)) {
     collectFromValue(result, out);
-    return out;
-  }
-  if ('structuredContent' in result) collectFromValue(result.structuredContent, out);
-  if (Array.isArray(result.content)) {
-    for (const item of result.content) {
-      if (isRecord(item) && typeof item.text === 'string') collectFromContentText(item.text, out);
+  } else {
+    if ('structuredContent' in result) collectFromValue(result.structuredContent, out);
+    if (Array.isArray(result.content)) {
+      for (const item of result.content) {
+        if (isRecord(item) && typeof item.text === 'string') collectFromContentText(item.text, out);
+      }
     }
+    if (out.length === 0) collectFromValue(result, out);
   }
-  if (out.length === 0) collectFromValue(result, out);
-  return out;
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const candidate of out) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    deduped.push(candidate);
+  }
+  if (!root) return deduped;
+  return deduped.map((candidate) => {
+    const normalized = candidate.replace(/\\/g, '/');
+    return path.isAbsolute(normalized) ? normalized : path.resolve(root, normalized);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -616,7 +656,7 @@ export function createZvecDiscoverFiles(options: ZvecDiscoverFilesOptions = {}):
     const args = buildToolArguments(tool.inputSchema, query, root);
     const result = await client.callTool(tool.name, args);
     assertToolResultOk(result);
-    return filterPathsInsideRoot(root, extractResultPaths(result), maxResults);
+    return filterPathsInsideRoot(root, extractResultPaths(result, root), maxResults);
   };
 }
 

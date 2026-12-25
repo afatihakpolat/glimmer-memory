@@ -18,6 +18,13 @@
  * (LiteLLM :4000, default `text-embedding-v4`) and `BrainStore`
  * vector methods `upsertEmbedding` / `searchVectors` (quantized BLOB).
  *
+ * T8 revision: the task-14 `DependencyStore` port (folded in from
+ * `store/types.ts`) now lives here canonically — `DEPENDENCY_KINDS`,
+ * `RegisterDependencyInput`, `DependencyRecord`, `ListDependenciesQuery`
+ * and `DependencyStore` — and `BrainStore extends DependencyStore`,
+ * so every BrainStore implementor must provide
+ * `registerDependency` / `listDependencies`.
+ *
  * No-limits revision (Scope v2 amendment 8, task 12): all LLM generation
  * floors/caps are removed. `DEFAULT_MIN_MAX_TOKENS_BY_ROLE` and
  * `GlimmerConfig.llm.minMaxTokensByRole` are gone; `LlmGenerateRequest.maxTokens`
@@ -199,6 +206,8 @@ export interface DecisionResult {
   model: string;
   schema_revision: number;
   latency_ms: number;
+  /** Additive (findings D4/proposal 2): endpoint usage when present. */
+  usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number };
 }
 
 export const RELATION_KINDS = [
@@ -552,10 +561,85 @@ export interface VectorSearchHit {
   lifecycle: LifecycleState;
 }
 
-export interface BrainStore {
+export const DEPENDENCY_KINDS = ['file', 'symbol', 'config'] as const;
+export type DependencyKind = (typeof DEPENDENCY_KINDS)[number];
+
+/**
+ * Register a claim -> workspace-file dependency (freshness registry).
+ *
+ * `claim_id` may be a real claim id or a synthetic `live:<path>` id
+ * produced by the ask dive (no `memories` row; `version_id` must then
+ * be absent). Real claims are validated against `memories`: unknown
+ * ids reject with `NotFoundError` and a scope/project that does not
+ * match the claim rejects with `CrossProjectError`. Re-registering the
+ * same `(claim_id, path, dependency_kind)` upserts the stored
+ * fingerprint/scope instead of duplicating the row.
+ *
+ * Folded in from `store/types.ts` (task 14 deviation, contract #15)
+ * by T8: this is the canonical definition now; `store/types.ts`
+ * re-exports it for compatibility.
+ */
+export interface RegisterDependencyInput {
+  claim_id: string;
+  version_id?: string | null;
+  /** Root-relative path, posix separators. */
+  path: string;
+  /** sha256 hex at registration; null when the file was binary/oversize/missing then. */
+  fingerprint?: string | null;
+  scope?: ScopeRef;
+  project_id?: string | null;
+  checkout_id?: string | null;
+  dependency_kind?: DependencyKind;
+  symbol?: string | null;
+  config_key?: string | null;
+  created_at?: string;
+}
+
+export interface DependencyRecord {
+  id: string;
+  claim_id: string;
+  version_id: string | null;
+  path: string;
+  fingerprint: string | null;
+  scope: ScopeRef;
+  project_id: string | null;
+  checkout_id: string | null;
+  dependency_kind: DependencyKind;
+  symbol: string | null;
+  config_key: string | null;
+  created_at: string;
+}
+
+/**
+ * Scope-filtered dependency listing. Visibility-style filters (matching
+ * `store/scope.ts` fail-closed rules): a `project_id` filter returns
+ * rows for that project plus project-less (global / synthetic) rows,
+ * never another project's rows; a `checkout_id` filter returns rows
+ * for that checkout plus checkout-less rows. `claim_id` and `paths`
+ * are exact filters. Omitting every filter lists all rows.
+ */
+export interface ListDependenciesQuery {
+  project_id?: string | null;
+  checkout_id?: string;
+  claim_id?: string;
+  paths?: readonly string[];
+}
+
+/** Dependency-write/read port, folded into `BrainStore` by T8. */
+export interface DependencyStore {
+  registerDependency(input: RegisterDependencyInput): Promise<DependencyRecord>;
+  listDependencies(query: ListDependenciesQuery): Promise<DependencyRecord[]>;
+}
+
+export interface BrainStore extends DependencyStore {
   registerProject(input: RegisterProjectInput): Promise<ProjectResolution>;
   resolveCheckout(input: ResolveCheckoutInput): Promise<ProjectResolution>;
   upsertCheckoutRevision(input: UpsertCheckoutRevisionInput): Promise<ProjectResolution>;
+  /** Earliest-registered checkout for a project (deterministic tie-break on
+   *  checkout_id), or null when the project has no checkouts. Additive
+   *  (findings D3): scope rules use it to tell primary from worktree
+   *  checkouts from existing registry data only — no schema change. */
+  getPrimaryCheckoutId(projectId: string): Promise<string | null>;
 
   /**
    * Atomic all-or-nothing commit: evidence + versions + edges + eligibility

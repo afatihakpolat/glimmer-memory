@@ -51,6 +51,7 @@ import { questionTerms } from './ask/routing.js';
 import { FreshnessService } from './freshness/index.js';
 import { PollWatcher } from './freshness/watcher.js';
 import { SqliteBrainStore } from './store/index.js';
+import { EmbeddingBackfill, type EmbeddingBackfillCounters } from './embeddings-backfill.js';
 import {
   DecisionsDecisionEndpoint,
   FallbackDecisionEndpoint,
@@ -122,6 +123,12 @@ export interface GlimmerRuntime {
    * injected into `AskService` as its flush barrier.
    */
   flushPending(): Promise<void>;
+  /**
+   * Operator/test entry point for the leased embeddings backfill
+   * (committed claims only): enqueue + lease-process jobs for claims
+   * missing an embedding for the configured model. Never blocks ask.
+   */
+  runEmbeddingBackfill(options?: { limit?: number; workerId?: string }): Promise<EmbeddingBackfillCounters>;
   close(): void;
 }
 
@@ -207,6 +214,15 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
     store, decision, llm, embeddings,
     config: { hardLifetimeMs: config.capture.hardLifetimeMs },
   });
+
+  // Leased embeddings backfill for claims committed while embeddings
+  // were down. Fire-and-forget at init: a fresh scan only touches
+  // already-committed store rows, failures are counters only, and
+  // neither startup nor ask ever waits on it.
+  const backfill = new EmbeddingBackfill({ store, embeddings, model: config.embeddings.model });
+  void backfill
+    .runEmbeddingBackfill({ limit: 100, workerId: 'embedding-backfill:startup' })
+    .catch(() => { /* counters only; never blocks startup */ });
 
   const pendingFlushes = new Set<Promise<void>>();
   // The one process-wide accumulator every capture entry point already
@@ -344,6 +360,9 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
       const started = [...pendingFlushes];
       if (started.length > 0) await Promise.allSettled(started);
     },
+    runEmbeddingBackfill(options?: { limit?: number; workerId?: string }): Promise<EmbeddingBackfillCounters> {
+      return backfill.runEmbeddingBackfill(options);
+    },
     close(): void {
       if (closed) return;
       closed = true;
@@ -364,6 +383,11 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
 export function getGlimmerRuntime(options: GlimmerRuntimeOptions = {}): GlimmerRuntime | null {
   if (singleton) return singleton;
   return createGlimmerRuntime(options);
+}
+
+/** Peek at the singleton without creating one (health probes). */
+export function peekGlimmerRuntime(): GlimmerRuntime | null {
+  return singleton;
 }
 
 /** Replace the singleton (tests installing a fake-endpoint runtime). */

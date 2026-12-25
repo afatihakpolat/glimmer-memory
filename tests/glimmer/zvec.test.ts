@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   ZVEC_GREP_PINNED_VERSION,
+  extractResultPaths,
   ZvecIndexingError,
   ZvecProtocolError,
   ZvecTimeoutError,
@@ -149,6 +150,19 @@ describe('zvec discovery adapter (mock fetch)', () => {
     expect((call.body.params as Record<string, unknown>).name).toBe('workspace_search');
     expect(((call.body.params as Record<string, unknown>).arguments as Record<string, unknown>)).toEqual({ workspace: root, searchText: 'needle', limit: 20 });
     expect(() => buildToolArguments({ type: 'object', properties: { other: { type: 'string' } } }, 'q', root)).toThrow(ZvecProtocolError);
+  });
+
+  it('extracts real daemon #N path:line-line headers in rank order (D5)', () => {
+    const text = [
+      'freshness: possibly_stale status: possibly_stale results: served_from_current_index',
+      '#1 glimmer-memory\\src\\services\\glimmer\\endpoints\\decisions.ts:127-127 symbol: [value] DECISIONS_INSTRUCTION_TABLE_VERSION',
+      '127: DECISIONS_INSTRUCTION_TABLE_VERSION = \'v1\' as const',
+      '#2 glimmer-memory\\docs\\decisions\\2026\\12\\decision_x.md:10-56 heading: Decisions',
+    ].join('\n');
+    expect(extractResultPaths({ content: [{ type: 'text', text }] })).toEqual([
+      'glimmer-memory/src/services/glimmer/endpoints/decisions.ts',
+      'glimmer-memory/docs/decisions/2026/12/decision_x.md',
+    ]);
   });
 
   it('parses SSE split across data: lines and plain-JSON bodies', () => {

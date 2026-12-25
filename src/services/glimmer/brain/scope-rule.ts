@@ -99,15 +99,27 @@ export function isCheckoutLocalEvidence(evidenceEvents: readonly EnvelopeEvent[]
 export function resolveClaimScope(
   claim: WriterClaim,
   evidenceEvents: readonly EnvelopeEvent[],
+  primaryCheckoutId?: string | null,
 ): ScopeRef {
   const first = evidenceEvents[0];
   if (!first) throw new Error('resolveClaimScope requires at least one evidence event');
   const branch = first.branch ?? null;
+  // D3: intent claims (decision/requirement/constraint/preference) from a
+  // non-primary checkout are checkout-scoped; primary-checkout intents
+  // stay project-scoped. `undefined` (lookup unavailable) preserves the
+  // historical project behaviour. Global guard unchanged.
+  const nonPrimaryIntent = primaryCheckoutId !== undefined
+    && primaryCheckoutId !== null
+    && first.checkout_id !== primaryCheckoutId;
+  const checkoutScope = (): ScopeRef => ({
+    kind: 'checkout', project_id: first.project_id, key: first.checkout_id,
+  });
   switch (CLAIM_SCOPE_RULES[claim.type]) {
     case 'project':
-      return projectScope(first.project_id);
+      return nonPrimaryIntent ? checkoutScope() : projectScope(first.project_id);
     case 'project-or-global':
-      return globalGuardPasses(claim, evidenceEvents) ? globalScope() : projectScope(first.project_id);
+      if (globalGuardPasses(claim, evidenceEvents)) return globalScope();
+      return nonPrimaryIntent ? checkoutScope() : projectScope(first.project_id);
     case 'checkout':
       return { kind: 'checkout', project_id: first.project_id, key: first.checkout_id };
     case 'branch-or-project':

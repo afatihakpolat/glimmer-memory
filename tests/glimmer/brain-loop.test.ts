@@ -13,6 +13,7 @@ import { SqliteBrainStore } from '../../src/services/glimmer/store/sqlite-brain-
 
 const PROJECT = 'proj-brain-test';
 const CHECKOUT = 'checkout-brain-test';
+let registeredCheckout = CHECKOUT; // set from registerProject (D3 primary)
 const SESSION = 'session-brain-test';
 const projectScope: ScopeRef = { kind: 'project', project_id: PROJECT, key: null };
 
@@ -30,6 +31,7 @@ async function freshStore(): Promise<SqliteBrainStore> {
     project_id: PROJECT,
   });
   expect(res.project_id).toBe(PROJECT);
+  registeredCheckout = res.checkout_id;
   return store;
 }
 
@@ -50,7 +52,7 @@ function makeEvent(overrides: Partial<EnvelopeEvent> = {}): EnvelopeEvent {
     schema: 1,
     event_id: `evt-${eventCounter}`,
     project_id: PROJECT,
-    checkout_id: CHECKOUT,
+    checkout_id: registeredCheckout,
     head: 'abc123',
     workspace_revision: 1,
     session_id: SESSION,
@@ -213,7 +215,7 @@ describe('BrainLoop', () => {
     expect(version.object).toBe('failure');
     expect(version.trust_tier).toBe('confirmed'); // tool evidence
     expect(version.scope_kind).toBe('checkout');
-    expect(version.scope_key).toBe(CHECKOUT);
+    expect(version.scope_key).toBe(registeredCheckout);
 
     // Guard: an implementation claim for the same failure event is dropped.
     const event2 = makeEvent({

@@ -48,7 +48,7 @@ import type {
 } from '../contracts.js';
 import type { FlushBatch } from '../capture/types.js';
 import { StoreError } from '../store/errors.js';
-import { isAskProjectTool } from '../capture/envelope.js';
+import { isAskProjectDiscovery, isAskProjectTool } from '../capture/envelope.js';
 import { isExplicitCorrection } from './correction.js';
 import { buildVerifierUser, buildWriterUser, VERIFIER_SYSTEM, WRITER_SYSTEM } from './prompts.js';
 import { evidenceKindForEvent, evidenceLocator, excerptDigest, hasToolEvidence } from './redact.js';
@@ -62,22 +62,53 @@ import {
 const ACTOR = 'brain-loop';
 const DEFAULT_HARD_LIFETIME_MS = 900_000;
 
+const INTERROGATIVE_OPENER = /^(which|what|why|how|when|where|who|whom|whose|did|do|does|is|are|was|were|can|could|should|would|has|have|had)\b/i;
+
+/** Deterministic sentence segmentation: newlines first, then sentence
+ *  boundaries (`.`, `!`, `?` followed by whitespace). */
+export function splitSentences(content: string): string[] {
+  const out: string[] = [];
+  for (const part of content.split(/\r?\n+/)) {
+    for (const piece of part.split(/(?<=[.!?])\s+/)) {
+      const trimmed = piece.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+/** A sentence is an ask-instruction when it names `ask_project` /
+ *  `ask-project`, or is a question addressed to the system (interrogative
+ *  opener, or an explicit "ask …?" request). */
+export function isAskInstructionSentence(sentence: string): boolean {
+  if (/ask[_-]project/i.test(sentence)) return true;
+  if (!sentence.includes('?')) return false;
+  if (INTERROGATIVE_OPENER.test(sentence)) return true;
+  return /\bask\b[^.!?]*\?/i.test(sentence);
+}
+
+/** Strip ask-instruction sentences from user content (D1). Returns the
+ *  declarative remainder joined by spaces ('' when nothing remains). */
+export function stripAskInstructions(content: string): string {
+  return splitSentences(content)
+    .filter((sentence) => !isAskInstructionSentence(sentence))
+    .join(' ')
+    .trim();
+}
+
 /**
- * F2 guard: a user prompt that is an *ask instruction* rather than a
- * statement about the project — it names `ask_project`, or it is an
- * interrogative addressed to the system (question mark + interrogative
- * opener). Such prompts must never become claims: extracting them
- * manufactures competing decisions from the act of asking. Genuine
- * decision statements ("I accept PostgreSQL…", "Switch to SQLite
- * because…", corrections) are declarative and pass through.
+ * F2 guard: a user prompt that is *only* ask instructions — every
+ * sentence is an ask-instruction (D1: combined decision + ask prompts
+ * keep their declarative remainder instead of being dropped wholesale).
+ * Such prompts must never become claims: extracting them manufactures
+ * competing decisions from the act of asking. Genuine decision
+ * statements ("I accept PostgreSQL…", "Switch to SQLite because…",
+ * corrections) are declarative and pass through.
  */
 export function isAskSelfReference(event: EnvelopeEvent): boolean {
   if (event.actor !== 'user') return false;
-  const content = event.content.trim();
-  if (!content) return false;
-  if (/ask[_-]project/i.test(content)) return true;
-  if (!content.includes('?')) return false;
-  return /^(which|what|why|how|when|where|who|whom|whose|did|do|does|is|are|was|were|can|could|should|would|has|have|had)\b/i.test(content);
+  if (!event.content.trim()) return false;
+  return stripAskInstructions(event.content) === '';
 }
 const DEFAULT_MAX_ACCUMULATED_KEYS = 32;
 const DEFAULT_MAX_ACCUMULATED_EVENTS = 256;
@@ -98,6 +129,7 @@ export class BrainLoop {
   private readonly relatedLimit: number;
   private readonly nowMs: () => number;
   private readonly accumulated = new Map<string, AccumulatedEntry>();
+  private lastOutcome: BatchOutcome | null = null;
 
   constructor(deps: BrainLoopDeps) {
     this.store = deps.store;
@@ -121,14 +153,31 @@ export class BrainLoop {
     return { keys: this.accumulated.size, events };
   }
 
+  /** Counts-only snapshot of the most recent batch outcome (D4 observability). */
+  lastBatchOutcome(): BatchOutcome | null {
+    return this.lastOutcome ? { ...this.lastOutcome, dropped: { ...this.lastOutcome.dropped } } : null;
+  }
+
   async processFlushBatch(batch: FlushBatch): Promise<BatchOutcome> {
+    const outcome = await this.processBatch(batch);
+    this.lastOutcome = outcome;
+    // Counts only — never event content, prompts or claim text.
+    console.info(
+      `[brain] batch committed=${outcome.committed} reinforced=${outcome.reinforced} `
+      + `conflicts=${outcome.conflicts} embedding_unavailable=${outcome.embedding_unavailable} `
+      + `dropped=${JSON.stringify(outcome.dropped)}`,
+    );
+    return outcome;
+  }
+
+  private async processBatch(batch: FlushBatch): Promise<BatchOutcome> {
     const outcome = emptyOutcome();
     this.pruneAccumulated(outcome);
     if (!batch.events || batch.events.length === 0) return outcome;
 
     const scope: ScopeRef = { kind: 'project', project_id: batch.project_id, key: null };
     const processable: EnvelopeEvent[] = [];
-    for (const event of batch.events) {
+    for (let event of batch.events) {
       // F2 guards, before classification: ask_project tool traffic and
       // ask-instruction user prompts are the read path talking about
       // itself — counted drops, never claim evidence.
@@ -136,9 +185,19 @@ export class BrainLoop {
         bumpDropped(outcome, 'ask_project_tool');
         continue;
       }
-      if (isAskSelfReference(event)) {
-        bumpDropped(outcome, 'ask_self_reference');
+      if (event.tool && isAskProjectDiscovery(event)) {
+        bumpDropped(outcome, 'ask_project_discovery');
         continue;
+      }
+      if (event.actor === 'user') {
+        // D1: strip ask-instruction sentences; process the declarative
+        // remainder (evidence excerpt/digest come from the remainder).
+        const remainder = stripAskInstructions(event.content);
+        if (!remainder) {
+          bumpDropped(outcome, 'ask_self_reference');
+          continue;
+        }
+        if (remainder !== event.content.trim()) event = { ...event, content: remainder };
       }
       const decision = await this.classify(event, outcome);
       if (decision === 'PROCESS' || decision === 'INVESTIGATE') {
@@ -319,8 +378,29 @@ export class BrainLoop {
       const verdicts = parseVerifierOutput(text, claims.length);
       return new Map(verdicts.map((verdict) => [verdict.claim_index, verdict]));
     } catch (error) {
-      bumpDropped(outcome, error instanceof BrainValidationError ? 'verifier_invalid' : 'verifier_unavailable');
-      return null;
+      // Repair-retry ONCE, parse/schema only (same semantics as
+      // synthesis): generate throws and non-validation errors never retry.
+      if (!(error instanceof BrainValidationError)) {
+        bumpDropped(outcome, 'verifier_unavailable');
+        return null;
+      }
+      const repairUser = `${buildVerifierUser(claims, events, related)}\n\nRepair attempt: the previous response failed validation (reason: ${error.code}). Return corrected JSON only in the required schema.`;
+      let retryText: string;
+      try {
+        ({ text: retryText } = await this.llm.generate({
+          role: 'verifier', system: VERIFIER_SYSTEM, user: repairUser, temperature: 0,
+        }));
+      } catch {
+        bumpDropped(outcome, 'verifier_invalid');
+        return null;
+      }
+      try {
+        const verdicts = parseVerifierOutput(retryText, claims.length);
+        return new Map(verdicts.map((verdict) => [verdict.claim_index, verdict]));
+      } catch {
+        bumpDropped(outcome, 'verifier_invalid');
+        return null;
+      }
     }
   }
 
@@ -348,11 +428,25 @@ export class BrainLoop {
       bumpDropped(outcome, 'contradicted');
       return;
     }
+    // D2: claims about the ask_project tool signature are discovery
+    // pollution, not project knowledge.
+    if (isAskProjectSignatureClaim(claim)) {
+      bumpDropped(outcome, 'ask_project_discovery');
+      return;
+    }
+    // D6: instructions to the agent (read/report/do-not-change shapes)
+    // are not knowledge about the project.
+    if (isInstructionClaim(claim)) {
+      bumpDropped(outcome, 'instruction_claim');
+      return;
+    }
     // Deterministic scope rule (decision #4): applied AFTER verifier
     // admission and BEFORE commit, overriding the writer's proposed
     // scope_kind. The batch project scope is no longer forced onto
-    // branch/checkout claims.
-    const claimScope = resolveClaimScope(claim, evidenceEvents);
+    // branch/checkout claims. D3: intent claims from a non-primary
+    // checkout become checkout-scoped (primary from the store registry).
+    const primaryCheckoutId = await this.primaryCheckoutIdFor(evidenceEvents);
+    const claimScope = resolveClaimScope(claim, evidenceEvents, primaryCheckoutId);
     if (verdict.verdict === 'insufficient') {
       const trustedSource = evidenceEvents.some((event) => event.actor === 'user' || event.actor === 'tool');
       if (!trustedSource) {
@@ -362,8 +456,22 @@ export class BrainLoop {
       await this.commitClaim(claim, index, 'tentative', evidenceEvents, claimScope, outcome, verdict);
       return;
     }
-    const trust: TrustTier = hasToolEvidence(evidenceEvents) ? 'confirmed' : 'solid';
+    let trust: TrustTier = hasToolEvidence(evidenceEvents) ? 'confirmed' : 'solid';
+    // Proposal 5: quoted/attributed assistant text caps trust at
+    // tentative (a direct actor=user declarative assertion is unaffected
+    // when no quoted assistant text is present).
+    if (containsQuotedAssistantText(evidenceEvents)) trust = 'tentative';
     await this.commitClaim(claim, index, trust, evidenceEvents, claimScope, outcome, verdict);
+  }
+
+  private async primaryCheckoutIdFor(evidenceEvents: readonly EnvelopeEvent[]): Promise<string | null | undefined> {
+    const first = evidenceEvents[0];
+    if (!first || typeof this.store.getPrimaryCheckoutId !== 'function') return undefined;
+    try {
+      return await this.store.getPrimaryCheckoutId(first.project_id);
+    } catch {
+      return undefined;
+    }
   }
 
   private async commitClaim(
@@ -606,6 +714,46 @@ export class BrainLoop {
       return null;
     }
   }
+}
+
+/** D2 claim guard: subject/object (or statement) naming `ask_project`
+ *  together with a tool-signature token. */
+export function isAskProjectSignatureClaim(claim: Pick<WriterClaim, 'subject' | 'predicate' | 'value' | 'statement'>): boolean {
+  const haystack = `${claim.subject} ${claim.predicate} ${claim.value} ${claim.statement}`;
+  if (!/ask[_-]project/i.test(haystack)) return false;
+  return /required_parameter|return_type|optional_parameter|tools\[|claude-mem/i.test(haystack);
+}
+
+/** D6 guard: narrow imperative instruction shapes only
+ *  (`read_and_report*`, `read_and_*`, `do_not*`, `report_*`) — instructions
+ *  to the agent, not facts. Ordinary subjects/predicates that merely
+ *  start with open_/search_/run_/etc. are legitimate project facts. */
+export function isInstructionClaim(claim: Pick<WriterClaim, 'subject' | 'predicate'>): boolean {
+  const fields = [claim.subject, claim.predicate].map((f) => f.toLowerCase());
+  return fields.some((field) =>
+    /^(read_and_report|read_and|do_not|report_)/.test(field)
+    || field === 'read' || field === 'report' || field === 'do_not_change');
+}
+
+/** Proposal 5: evidence carries quoted/attributed assistant text:
+ *  attribution phrasing in any actor's text, blockquotes, or
+ *  actor='assistant' evidence carrying quoted/attributed text
+ *  (quotation marks, "previously said"/"said:" attribution). Plain
+ *  assistant narration without quotation/attribution does not cap. */
+export function containsQuotedAssistantText(events: readonly EnvelopeEvent[]): boolean {
+  return events.some((event) => {
+    const content = event.content;
+    if (/^\s*>/m.test(content)) return true;
+    if (/\bassistant\s+(?:said|wrote|proposed|recommended|replied|stated)\b/i.test(content)) return true;
+    if (/\baccording to (?:the )?assistant\b/i.test(content)) return true;
+    if (/\bthe assistant\b[^.!?]{0,40}\b(?:said|wrote|proposed|recommended)\b/i.test(content)) return true;
+    if (event.actor === 'assistant') {
+      return /["“”']/.test(content)
+        || /\b(?:previously\s+)?(?:said|wrote|replied|stated)\b[^.!?]{0,20}:/i.test(content)
+        || /\bquoted\b/i.test(content);
+    }
+    return false;
+  });
 }
 
 function codeOf(error: unknown): string {

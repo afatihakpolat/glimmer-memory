@@ -16,7 +16,7 @@ import { SchemaNewerThanBinaryError } from './errors.js';
  * `superseded_by_version_id`, and reject DELETEs outright.
  */
 
-export const LATEST_BRAIN_SCHEMA_VERSION = 3;
+export const LATEST_BRAIN_SCHEMA_VERSION = 4;
 
 export interface BrainMigration {
   version: number;
@@ -316,7 +316,57 @@ export const MIGRATION_V3: BrainMigration = {
   ],
 };
 
-export const BRAIN_MIGRATIONS: readonly BrainMigration[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3];
+/**
+ * V4 — leased embedding backfill jobs (defect fix B).
+ *
+ * The V1 `index_jobs` table can only express `pending|done|failed` and
+ * has no lease, attempt, or idempotency key, so a leased backfill
+ * (one job at a time, `running` with `leased_by`/`lease_expires_at`,
+ * `completed`/`dead` terminals, retry budget via `attempts`) cannot be
+ * represented without rebuilding the table. V4 therefore rebuilds it:
+ * legacy `done`/`failed` rows are mapped to `completed`/`dead` and
+ * every pre-existing row is preserved (new columns default to NULL/0).
+ * SQLite cannot ALTER a CHECK constraint, hence the rebuild.
+ *
+ * `job_key` is UNIQUE (NULLs stay distinct) and is the backfill
+ * idempotency key: `embedding:<version_id>:<model>`. Commit-time
+ * `fts` jobs keep a NULL `job_key`, as before.
+ */
+export const MIGRATION_V4: BrainMigration = {
+  version: 4,
+  name: 'leased_embedding_backfill_jobs',
+  statements: [
+    `CREATE TABLE index_jobs_v4 (
+       job_id TEXT PRIMARY KEY,
+       kind TEXT NOT NULL,
+       claim_id TEXT,
+       version_id TEXT,
+       payload_json TEXT NOT NULL DEFAULT '{}',
+       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'dead', 'done', 'failed')),
+       scope_kind TEXT CHECK (scope_kind IN ('global', 'project', 'branch', 'checkout', 'task')),
+       scope_project_id TEXT,
+       scope_key TEXT,
+       created_at TEXT NOT NULL,
+       job_key TEXT UNIQUE,
+       leased_by TEXT,
+       lease_expires_at TEXT,
+       attempts INTEGER NOT NULL DEFAULT 0,
+       updated_at TEXT
+     )`,
+    `INSERT INTO index_jobs_v4 (job_id, kind, claim_id, version_id, payload_json, status, scope_kind, scope_project_id, scope_key, created_at, job_key, leased_by, lease_expires_at, attempts, updated_at)
+       SELECT job_id, kind, claim_id, version_id, payload_json,
+              CASE status WHEN 'done' THEN 'completed' WHEN 'failed' THEN 'dead' ELSE status END,
+              scope_kind, scope_project_id, scope_key, created_at, NULL, NULL, NULL, 0, NULL
+       FROM index_jobs`,
+    `DROP TABLE index_jobs`,
+    `ALTER TABLE index_jobs_v4 RENAME TO index_jobs`,
+    `CREATE INDEX IF NOT EXISTS idx_index_jobs_status ON index_jobs (status, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_index_jobs_lease ON index_jobs (status, lease_expires_at, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_index_jobs_job_key ON index_jobs (job_key)`,
+  ],
+};
+
+export const BRAIN_MIGRATIONS: readonly BrainMigration[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4];
 
 function readUserVersion(db: Database): number {
   const row = db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined;

@@ -14,6 +14,7 @@ import { EmbeddingsUnavailableError } from '../../src/services/glimmer/endpoints
 
 const PROJECT = 'proj-emb-ba';
 const CHECKOUT = 'checkout-emb-ba';
+let registeredCheckout = CHECKOUT; // set from registerProject (D3 primary)
 const SESSION = 'session-emb-ba';
 const projectScope: ScopeRef = { kind: 'project', project_id: PROJECT, key: null };
 
@@ -33,9 +34,10 @@ async function fresh(): Promise<SqliteBrainStore> {
   store = new SqliteBrainStore(path.join(tempDir, 'brain.db'));
   workspace = path.join(tempDir, 'workspace');
   mkdirSync(workspace, { recursive: true });
-  await store.registerProject({
+  const res = await store.registerProject({
     root: workspace, git_common_dir: path.join(workspace, '.git'), project_id: PROJECT,
   });
+  registeredCheckout = res.checkout_id;
   return store;
 }
 
@@ -52,7 +54,7 @@ afterEach(() => {
 function makeEvent(overrides: Partial<EnvelopeEvent> = {}): EnvelopeEvent {
   eventCounter += 1;
   return {
-    schema: 1, event_id: `evt-emb-${eventCounter}`, project_id: PROJECT, checkout_id: CHECKOUT,
+    schema: 1, event_id: `evt-emb-${eventCounter}`, project_id: PROJECT, checkout_id: registeredCheckout,
     head: 'abc123', workspace_revision: 1, session_id: SESSION, sequence: eventCounter,
     agent: 'opencode', actor: 'user', kind: 'user_message',
     observed_at: '2026-12-25T08:00:00.000Z', content: 'hello', ...overrides,

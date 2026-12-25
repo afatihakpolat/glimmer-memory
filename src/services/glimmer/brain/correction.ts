@@ -37,6 +37,14 @@ const CORRECTION_PATTERNS: readonly RegExp[] = [
   /\bdecision:\s*\S/i,
   /\bswitch\s+to\s+\S/i,
   /\bfix\s+that\b/i,
+  // D4 declarative decision patterns (actor=user only, gate above):
+  // a clear durable assertion must PROCESS even when both decision
+  // heads are down or say IGNORE.
+  /\bselected\b/i,
+  /\baccepted\b/i,
+  /\bdecided\s+(?:on|that)\b/i,
+  /\buse\s+\S+\s+for\s+\S/i,
+  /\bswitch(?:ed)?\s+to\s+\S/i,
 ];
 
 export function isExplicitCorrection(event: EnvelopeEvent): boolean {

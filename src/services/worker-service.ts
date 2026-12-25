@@ -543,6 +543,23 @@ export class WorkerService implements WorkerRef {
             : null,
         };
       },
+      // Glimmer decision/brain counters on /api/health (counts only).
+      // Peek-only: never creates a runtime; flag off => field omitted.
+      getGlimmerCounters: async () => {
+        if (!process.env.GLIMMER_PROJECT_MEMORY || process.env.GLIMMER_PROJECT_MEMORY === '0') return undefined;
+        try {
+          const { peekGlimmerRuntime } = await import('./glimmer/index.js');
+          const runtime = peekGlimmerRuntime();
+          if (!runtime) return undefined;
+          const counters = runtime.getDecisionCounters();
+          return {
+            ...(counters ? { decision: counters } : {}),
+            ...(runtime.brain.lastBatchOutcome() ? { brain: runtime.brain.lastBatchOutcome() } : {}),
+          };
+        } catch {
+          return undefined;
+        }
+      },
       preBodyParserRoutes: [
         new BetterAuthRoutes(() => this.dbManager.getConnection()),
       ],

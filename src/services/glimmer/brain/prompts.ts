@@ -17,6 +17,7 @@ export const WRITER_SYSTEM = [
   '"relation_hint": optional "supersedes"|"reinforces"|"related", "supersedes_claim_id": optional existing claim id}]}',
   'Rules: one independently changeable fact per claim. Only use evidence_event_ids that were provided.',
   'A tool event with status "failure" must become type "failure" — never describe a failed tool run as an implementation success.',
+  'Never extract the reading/reporting instruction itself as a claim (no read_and_report, do_not_change, or report_* claims). When tool evidence contains file or config contents, extract the configured values themselves as "implementation" claims — subject = the file/config, predicate = the configured key, value = the exact value shown in the file.',
   'You propose scope_kind, but deterministic code decides the final scope by type after verification: decision/constraint and requirement/preference become project scope (requirement/preference keep "global" only for machine/user facts that are not project-specific); implementation/observation/failure/experiment become checkout scope; proposal/question become branch scope when the evidence event has a branch, otherwise project scope; discovery/procedure/issue/task/milestone become project scope unless you propose checkout/branch and the evidence is tool evidence. Propose the closest scope_kind; the code may override it.',
   'Set relation_hint "supersedes" only when the evidence explicitly replaces an existing related claim.',
 ].join('\n');

@@ -1,4 +1,7 @@
-export { BrainLoop, isAskSelfReference } from './loop.js';
+export {
+  BrainLoop, isAskSelfReference, stripAskInstructions, isAskInstructionSentence,
+  splitSentences, isAskProjectSignatureClaim, isInstructionClaim, containsQuotedAssistantText,
+} from './loop.js';
 export { isExplicitCorrection } from './correction.js';
 export { redactContent, redactedExcerpt, excerptDigest, evidenceLocator, evidenceKindForEvent, hasToolEvidence, MAX_EXCERPT_CHARS } from './redact.js';
 export { buildWriterUser, buildVerifierUser, WRITER_SYSTEM, VERIFIER_SYSTEM } from './prompts.js';

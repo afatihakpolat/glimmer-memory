@@ -341,7 +341,7 @@ describe('DecisionsDecisionEndpoint.requestDecisions (raw)', () => {
 
 describe('instruction table', () => {
   it('is versioned, frozen, and covers exactly INFO_FUNCTIONS in order', () => {
-    expect(DECISIONS_INSTRUCTION_TABLE_VERSION).toBe('v1');
+    expect(DECISIONS_INSTRUCTION_TABLE_VERSION).toBe('v2');
     expect(Object.keys(DECISION_FUNCTION_INSTRUCTIONS)).toEqual([...INFO_FUNCTIONS]);
     expect(Object.values(DECISION_FUNCTION_INSTRUCTIONS).every((v) => v.trim().length > 0)).toBe(true);
     expect(Object.isFrozen(DECISION_FUNCTION_INSTRUCTIONS)).toBe(true);
