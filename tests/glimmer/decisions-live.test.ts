@@ -1,6 +1,6 @@
 /**
  * Guarded live smoke against the local :4000 decisions endpoint
- * (model `gemini-decision-1`, POST /v1/decisions). Synthetic events
+ * (model `gemini-decision-2`, POST /v1/decisions). Synthetic events
  * only. If the endpoint is down — or a call fails typedly — each test
  * records a skip and passes; the mock-transport suite
  * (src/services/glimmer/endpoints/decisions.test.ts) remains the
@@ -14,7 +14,7 @@ import {
 import { DecisionError } from '../../src/services/glimmer/endpoints/errors.js';
 
 const BASE_URL = 'http://127.0.0.1:4000/v1';
-const MODEL = 'gemini-decision-1';
+const MODEL = 'gemini-decision-2';
 
 function makeEvent(event_id: string, content: string): EnvelopeEvent {
   return {
@@ -43,7 +43,7 @@ function client() {
   });
 }
 
-describe('decisions live smoke (127.0.0.1:4000, gemini-decision-1)', () => {
+describe('decisions live smoke (127.0.0.1:4000, gemini-decision-2)', () => {
   it('correction event -> PROCESS with a high explicit_correction probability', async () => {
     if (!(await endpointUp())) {
       console.log('[decisions-live] endpoint 127.0.0.1:4000 down — skipping live smoke');

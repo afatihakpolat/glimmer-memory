@@ -48,7 +48,7 @@ function log(stage: string, data: unknown): void {
 async function probeEndpoints(): Promise<string | null> {
   try {
     const models = await (await fetch(`${DECISIONS_BASE}/models`, { signal: AbortSignal.timeout(5_000) })).json() as { data?: { id: string }[] };
-    if (!models.data?.some((m) => m.id === 'gemini-decision-1')) return 'decisions endpoint up but gemini-decision-1 not listed';
+    if (!models.data?.some((m) => m.id === 'gemini-decision-2')) return 'decisions endpoint up but gemini-decision-2 not listed';
   } catch (err) {
     return `decisions endpoint :4000 unreachable (${(err as Error).message})`;
   }
@@ -214,7 +214,7 @@ describe('Section 1 live (real :4000 decisions + :8104 LLM)', () => {
       console.log(`[section1-live] endpoints down — skipped: ${downReason}`);
       return;
     }
-    log('endpoints', 'up: :4000 gemini-decision-1, :8104 muse-glimmer-1.5-30b');
+    log('endpoints', 'up: :4000 gemini-decision-2, :8104 muse-glimmer-1.5-30b');
 
     base = mkdtempSync(path.join(tmpdir(), 'glimmer-section1-live-'));
     repo = path.join(base, 'main');

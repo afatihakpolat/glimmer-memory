@@ -14,11 +14,11 @@ describe('loadGlimmerConfig', () => {
     // Amendment 8: no per-role token floors/caps in config.
     expect(config.llm).not.toHaveProperty('minMaxTokensByRole');
     // Phase 2 Step A (decision #4 / contract #5): decisions-primary
-    // defaults — :4000/v1, gemini-decision-1, 3000ms, threshold 0.5.
+    // defaults — :4000/v1, gemini-decision-2, 3000ms, threshold 0.5.
     expect(config.decision).toEqual({
       type: 'decisions',
       baseUrl: 'http://127.0.0.1:4000/v1',
-      model: 'gemini-decision-1',
+      model: 'gemini-decision-2',
       timeoutMs: 3_000,
       functionThreshold: 0.5,
     });

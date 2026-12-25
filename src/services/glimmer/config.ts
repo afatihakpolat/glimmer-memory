@@ -15,7 +15,7 @@
  *                              decision #4 / contract #5); 'generative'
  *                              maps to contract type 'generative-llm'
  *   GLIMMER_DECISION_BASE_URL  default http://127.0.0.1:4000/v1
- *   GLIMMER_DECISION_MODEL     default gemini-decision-1
+ *   GLIMMER_DECISION_MODEL     default gemini-decision-2
  *   GLIMMER_DECISION_TIMEOUT_MS default 3000
  *   GLIMMER_DECISION_FUNCTION_THRESHOLD default 0.5
  *   GLIMMER_EMBEDDING_BASE_URL default http://127.0.0.1:4000/v1
@@ -41,7 +41,7 @@ export const GLIMMER_DEFAULT_LLM_BASE_URL = 'http://127.0.0.1:8104/v1';
 export const GLIMMER_DEFAULT_LLM_MODEL = 'muse-glimmer-1.5-30b';
 export const GLIMMER_DEFAULT_LLM_TIMEOUT_MS = 60_000;
 export const GLIMMER_DEFAULT_DECISION_BASE_URL = 'http://127.0.0.1:4000/v1';
-export const GLIMMER_DEFAULT_DECISION_MODEL = 'gemini-decision-1';
+export const GLIMMER_DEFAULT_DECISION_MODEL = 'gemini-decision-2';
 export const GLIMMER_DEFAULT_DECISION_TIMEOUT_MS = 3_000;
 export const GLIMMER_DEFAULT_DECISION_FUNCTION_THRESHOLD = 0.5;
 export const GLIMMER_DEFAULT_EMBEDDING_BASE_URL = 'http://127.0.0.1:4000/v1';

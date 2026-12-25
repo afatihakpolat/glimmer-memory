@@ -2,7 +2,8 @@
  * Decisions endpoint client — the Phase 2 Step A System-1 decision head.
  *
  * Wire (probed live 25 Dec 2026 against http://127.0.0.1:4000,
- * model `gemini-decision-1`, mode `decisions`):
+ * model `gemini-decision-2` — switched from decision-1 after a latency
+ * probe: median 155ms vs 254ms, same choices — mode `decisions`):
  *   POST {baseUrl}/decisions
  *     { model, input: string,
  *       questions: [{ type: 'choice', name, instructions,
@@ -367,7 +368,7 @@ function extractUsage(usage: unknown): { input_tokens?: number; output_tokens?: 
   return Object.keys(out).length ? out : null;
 }
 
-const DEFAULT_MODEL = 'gemini-decision-1';
+const DEFAULT_MODEL = 'gemini-decision-2';
 const DEFAULT_TIMEOUT_MS = 3_000;
 const DEFAULT_FUNCTION_THRESHOLD = 0.5;
 

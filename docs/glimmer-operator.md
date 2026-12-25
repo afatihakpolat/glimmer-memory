@@ -97,7 +97,7 @@ fallback (Phase 2 Step A):
 | Setting | Default |
 |---|---|
 | Base URL | `http://127.0.0.1:4000/v1` (`GLIMMER_DECISION_BASE_URL`) |
-| Model | `gemini-decision-1` (`GLIMMER_DECISION_MODEL`) |
+| Model | `gemini-decision-2` (`GLIMMER_DECISION_MODEL`) |
 | Type | `decisions` (`GLIMMER_DECISION_TYPE`) |
 | Function threshold | `0.5` (`GLIMMER_DECISION_FUNCTION_THRESHOLD`) |
 | Timeout | 3 s (`GLIMMER_DECISION_TIMEOUT_MS`) |
