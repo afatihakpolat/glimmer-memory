@@ -19,7 +19,28 @@ export interface BatchOutcome {
   embedding_unavailable: number;
 }
 
+/** Verifier admission mode (unit 31 ablation). Defined ONCE here. */
+export const VERIFIER_MODES = ['full', 'off', 'selective'] as const;
+export type VerifierMode = (typeof VERIFIER_MODES)[number];
+
+export const VERIFIER_MODE_LABELS: Record<VerifierMode, string> = {
+  full: 'Full',
+  off: 'Off',
+  selective: 'Selective',
+};
+
 export interface BrainLoopConfig {
+  /**
+   * Verifier admission mode; defaults to 'off' since unit 32 (owner
+   * override on the unit 31 ablation, decision gate #14): no verifier
+   * call, every claim synthesizes a supported verdict through
+   * `admit()`. 'full' is one verifier call over the whole batch;
+   * 'selective' synthesizes a verdict only for claims
+   * `isVerifierSkippable` approves and verifies the remainder in one
+   * subset call. 'full'/'selective' are retained for benchmark
+   * reproducibility and future re-enablement.
+   */
+  verifierMode?: VerifierMode;
   /** ACCUMULATE expiry; defaults to the capture hardLifetime (900_000). */
   hardLifetimeMs?: number;
   maxAccumulatedKeys?: number;

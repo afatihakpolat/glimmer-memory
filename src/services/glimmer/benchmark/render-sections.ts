@@ -13,7 +13,7 @@ import { ASK_SEED_CLAIMS } from './fixtures-ask.js';
 function esc(v: string): string { return v.replace(/\|/g, '\\|').replace(/\r?\n/g, ' '); }
 
 export function renderAskSection(askRows: AskRow[], legacy: { rows: LegacyRow[]; note: string }): string {
-  const out: string[] = ['## 3. Ask suite — seeded store, exact source-id scoring', '', `Seeded by direct \`SqliteBrainStore.commitTransaction\` create/supersede ops (${ASK_SEED_CLAIMS.length} claims), embeddings backfilled with real :4000 \`text-embedding-v4\`. AskService = decisions-primary FallbackDecisionEndpoint + real :8104 LLM + real embeddings. N=${askRows.length} questions.`, ''];
+  const out: string[] = ['## 3. Ask suite — seeded store, exact source-id scoring', '', `Seeded by direct \`SqliteBrainStore.commitTransaction\` create/supersede ops (${ASK_SEED_CLAIMS.length} claims), embeddings backfilled with real :4000 \`gemini-embedding-2\`. AskService = decisions-primary FallbackDecisionEndpoint + real :8104 LLM + real embeddings. N=${askRows.length} questions.`, ''];
   const correct = askRows.filter((r) => r.correct).length;
   const lat = latencyStats(askRows.map((r) => r.latencyMs));
   const precisions = askRows.map((r) => r.citationPrecision).filter((v): v is number => v !== null);
@@ -69,7 +69,7 @@ export function renderBrainSection(rows: BrainRow[]): string {
 }
 
 export function renderAblationSection(rows: AblationRow[]): string {
-  const out: string[] = ['## 5. Embeddings ablation — recall@5, dense vs FTS-only (same queries, same seeded store)', '', 'Real :4000 `text-embedding-v4` vectors backfilled at seed time. Retrieval-level only (see §1).', ''];
+  const out: string[] = ['## 5. Embeddings ablation — recall@5, dense vs FTS-only (same queries, same seeded store)', '', 'Real :4000 `gemini-embedding-2` vectors backfilled at seed time. Retrieval-level only (see §1).', ''];
   out.push('| id | query | expected | dense ids | dense recall@5 | dense ms | FTS ids | FTS recall@5 | FTS ms |', '|---|---|---|---|---|---|---|---|---|');
   for (const r of rows) out.push(`| ${r.id} | ${esc(r.query)} | ${r.expectedIds.join(', ')} | ${r.denseIds.join(', ') || '—'} | ${fmtPct(r.denseRecallAt5)} | ${r.denseMs} | ${r.ftsIds.join(', ') || '—'} | ${fmtPct(r.ftsRecallAt5)} | ${r.ftsMs} |`);
   const denseMean = rows.reduce((s, r) => s + (r.denseRecallAt5 ?? 0), 0) / rows.length;

@@ -5,7 +5,8 @@
  */
 import { describe, expect, it } from 'bun:test';
 import { BENCH_SHADOW_EVENTS, expectedCounts, rawCorrectionSubset, validateBenchShadowFixtures } from '../../src/services/glimmer/benchmark/fixtures-shadow.js';
-import { actionPR, actionAgreement, confusionWithFailures, filePR, functionPR, matchBrainClaims, recallAtK, sideAccuracy } from '../../src/services/glimmer/benchmark/metrics.js';
+import { actorSetForLocators, actionPR, actionAgreement, confusionWithFailures, filePR, functionPR, matchBrainClaims, recallAtK, sideAccuracy, summarizeBrainRows, supersessionResults, tierExactStats } from '../../src/services/glimmer/benchmark/metrics.js';
+import { ABLATION_BRAIN_TRANSCRIPTS, validateAblationFixtures } from '../../src/services/glimmer/benchmark/fixtures-brain-ablation.js';
 import { percentile, type ShadowRow, type SideOutcome } from '../../src/services/glimmer/shadow/metrics.js';
 import type { DecisionAction, InfoFunction } from '../../src/services/glimmer/contracts.js';
 
@@ -86,6 +87,39 @@ describe('failure-in-denominator metrics', () => {
     expect(filePR([], ['a'])).toMatchObject({ tp: 0, fp: 0, fn: 1, precision: null, recall: 0 });
     expect(recallAtK(['x', 'a', 'b'], ['a', 'b', 'c'], 5)).toBeCloseTo(2 / 3);
     expect(recallAtK(['x'], [], 5)).toBeNull();
+  });
+  it('ablation fixtures: 10, valid, trust on every expected entry', () => {
+    expect(ABLATION_BRAIN_TRANSCRIPTS).toHaveLength(10);
+    expect(validateAblationFixtures()).toEqual([]);
+    expect(new Set(ABLATION_BRAIN_TRANSCRIPTS.map((t) => t.id)).size).toBe(10);
+    for (const t of ABLATION_BRAIN_TRANSCRIPTS) for (const e of t.expected) expect(e.trust).toBeTruthy();
+    expect(ABLATION_BRAIN_TRANSCRIPTS.some((t) => t.expected.some((e) => e.supersedesValue))).toBe(true);
+  });
+  it('ablation pollution is split by tier (solid / confirmed / tentative)', () => {
+    const summary = summarizeBrainRows([{
+      committed: [
+        { subject: 's', predicate: 'p', object: 'PostgreSQL', statement: '', scopeKind: 'project', trustTier: 'solid', lifecycle: 'active' },
+        { subject: 's', predicate: 'p', object: 'Redis', statement: '', scopeKind: 'project', trustTier: 'solid', lifecycle: 'active' },
+        { subject: 's', predicate: 'p', object: 'Kafka', statement: '', scopeKind: 'project', trustTier: 'confirmed', lifecycle: 'active' },
+        { subject: 's', predicate: 'p', object: 'NATS', statement: '', scopeKind: 'project', trustTier: 'tentative', lifecycle: 'active' },
+      ],
+      expected: [{ value: 'PostgreSQL', lifecycle: 'active', trust: 'solid' }],
+      matchedExpected: [true], matchedCommitted: [true, false, false, false],
+    }]);
+    expect(summary).toMatchObject({ pollution: 3, solidPollution: 1, confirmedPollution: 1, highTrustPollution: 2, tentativePollution: 1, precisionMicro: 0.25, recallMicro: 1 });
+  });
+  it('tierExactStats checks trust only on trust-labelled expected entries', () => {
+    const stats = tierExactStats(
+      [{ subject: 's', predicate: 'p', object: 'PostgreSQL', statement: '', scopeKind: 'project', trustTier: 'solid', lifecycle: 'active' }],
+      [{ value: 'PostgreSQL', lifecycle: 'active', trust: 'tentative' }],
+    );
+    expect(stats).toMatchObject({ matched: 1, tierExact: 0, tierExactRate: 0, checkable: 1 });
+    expect(supersessionResults(
+      [{ subject: 's', predicate: 'p', object: 'Postgres', statement: '', scopeKind: 'project', trustTier: 'solid', lifecycle: 'superseded' },
+       { subject: 's', predicate: 'p', object: 'SQLite', statement: '', scopeKind: 'project', trustTier: 'solid', lifecycle: 'active' }],
+      [{ value: 'Postgres', lifecycle: 'superseded', trust: 'solid' }, { value: 'SQLite', lifecycle: 'active', trust: 'solid', supersedesValue: 'Postgres' }],
+    )).toEqual([{ value: 'SQLite', supersedesValue: 'Postgres', ok: true }]);
+    expect(actorSetForLocators(['event:e2:session:s', 'event:e1:session:s', 'event:e2:session:s'], new Map([['e1', 'user'], ['e2', 'tool']]))).toEqual(['tool', 'user']);
   });
   it('brain matching: object token + lifecycle, one-to-one', () => {
     const committed = [

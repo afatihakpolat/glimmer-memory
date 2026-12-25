@@ -15,7 +15,7 @@
  * particular `schema_revision` stays 1.
  *
  * Embeddings revision (Scope v2, task 15): `GlimmerConfig.embeddings`
- * (LiteLLM :4000, default `text-embedding-v4`) and `BrainStore`
+ * (LiteLLM :4000, default `gemini-embedding-2` since unit 32) and `BrainStore`
  * vector methods `upsertEmbedding` / `searchVectors` (quantized BLOB).
  *
  * T8 revision: the task-14 `DependencyStore` port (folded in from

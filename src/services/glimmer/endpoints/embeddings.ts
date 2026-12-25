@@ -1,7 +1,7 @@
 /**
  * Embeddings: OpenAI-compatible `/v1/embeddings` client (LiteLLM :4000,
- * default `text-embedding-v4`, 4096 dims probed live; `gemini-embedding-001`
- * probed at 3072 dims). Phase 1 had no endpoint (8104 returns 404); the
+ * default `gemini-embedding-2`, 3072 dims probed live; `text-embedding-v4`
+ * probed at 4096 dims, `gemini-embedding-001` at 3072 dims). Phase 1 had no endpoint (8104 returns 404); the
  * `NoopEmbeddings` fallback is retained for tests / explicit injection.
  *
  * - POST `{baseUrl}/embeddings` with `{model, input: texts}` only.

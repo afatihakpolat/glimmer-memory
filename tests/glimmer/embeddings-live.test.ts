@@ -29,6 +29,9 @@ describe('live embeddings (LiteLLM :4000, guarded)', () => {
       throw err;
     }
     expect(result.model).toBe(config.embeddings.model);
+    // Unit 32: default model is gemini-embedding-2 (owner-probed 3072d @:4000).
+    expect(result.model).toBe('gemini-embedding-2');
+    expect(result.dimensions).toBe(3072);
     expect(result.vectors).toHaveLength(2);
     expect(result.dimensions).toBeGreaterThan(0);
     expect(result.dimensions).toBe(result.vectors[0]!.length);

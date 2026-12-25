@@ -2,10 +2,10 @@ import { describe, expect, it } from 'bun:test';
 import { GlimmerConfigError, loadGlimmerConfig } from '../../src/services/glimmer/config.js';
 
 describe('loadGlimmerConfig embeddings', () => {
-  it('defaults to LiteLLM :4000 text-embedding-v4, 10s', () => {
+  it('defaults to LiteLLM :4000 gemini-embedding-2, 10s', () => {
     expect(loadGlimmerConfig({ GLIMMER_DATA_DIR: '/tmp/glimmer-test' }).embeddings).toEqual({
       baseUrl: 'http://127.0.0.1:4000/v1',
-      model: 'text-embedding-v4',
+      model: 'gemini-embedding-2',
       timeoutMs: 10_000,
     });
   });

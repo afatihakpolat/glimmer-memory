@@ -172,6 +172,132 @@ export function matchBrainClaims(committed: readonly BrainClaimMatch[], expected
   return { matchedExpected, matchedCommitted: committed.map((_, i) => used.has(i)) };
 }
 
+// ---------------------------------------------------------------------------
+// Unit 31 verifier-ablation metrics (additive; matchBrainClaims unchanged)
+// ---------------------------------------------------------------------------
+
+export interface BrainRowLike {
+  committed: readonly BrainClaimMatch[];
+  expected: readonly BrainExpected[];
+  matchedExpected: readonly boolean[];
+  matchedCommitted: readonly boolean[];
+}
+
+export interface BrainModeSummary {
+  transcripts: number;
+  expectedTotal: number;
+  matchedExpected: number;
+  committedTotal: number;
+  matchedCommitted: number;
+  precisionMicro: number | null;
+  recallMicro: number | null;
+  /** Mean of per-transcript precision over transcripts with >=1 committed. */
+  precisionMacro: number | null;
+  precisionMacroN: number;
+  /** Mean of per-transcript recall over transcripts with >=1 expected. */
+  recallMacro: number | null;
+  recallMacroN: number;
+  pollution: number;
+  /** Unmatched committed claims with trustTier 'solid' only. */
+  solidPollution: number;
+  /** Unmatched committed claims with trustTier 'confirmed' only. */
+  confirmedPollution: number;
+  /** High-trust pollution: solid + confirmed unmatched (gate definition). */
+  highTrustPollution: number;
+  /** Unmatched committed claims with trustTier 'tentative'. */
+  tentativePollution: number;
+}
+
+export function summarizeBrainRows(rows: readonly BrainRowLike[]): BrainModeSummary {
+  let expectedTotal = 0; let matchedExpected = 0; let committedTotal = 0; let matchedCommitted = 0;
+  let pollution = 0; let solidPollution = 0; let confirmedPollution = 0; let tentativePollution = 0;
+  const precisions: number[] = []; const recalls: number[] = [];
+  for (const r of rows) {
+    expectedTotal += r.expected.length;
+    matchedExpected += r.matchedExpected.filter(Boolean).length;
+    committedTotal += r.committed.length;
+    matchedCommitted += r.matchedCommitted.filter(Boolean).length;
+    r.committed.forEach((c, i) => {
+      if (!r.matchedCommitted[i]) {
+        pollution += 1;
+        if (c.trustTier === 'solid') solidPollution += 1;
+        else if (c.trustTier === 'confirmed') confirmedPollution += 1;
+        else if (c.trustTier === 'tentative') tentativePollution += 1;
+      }
+    });
+    if (r.committed.length > 0) precisions.push(r.matchedCommitted.filter(Boolean).length / r.committed.length);
+    if (r.expected.length > 0) recalls.push(r.matchedExpected.filter(Boolean).length / r.expected.length);
+  }
+  const mean = (xs: readonly number[]): number | null => (xs.length === 0 ? null : xs.reduce((a, b) => a + b, 0) / xs.length);
+  return {
+    transcripts: rows.length, expectedTotal, matchedExpected, committedTotal, matchedCommitted,
+    precisionMicro: committedTotal === 0 ? null : matchedCommitted / committedTotal,
+    recallMicro: expectedTotal === 0 ? null : matchedExpected / expectedTotal,
+    precisionMacro: mean(precisions), precisionMacroN: precisions.length,
+    recallMacro: mean(recalls), recallMacroN: recalls.length,
+    pollution, solidPollution, confirmedPollution,
+    highTrustPollution: solidPollution + confirmedPollution, tentativePollution,
+  };
+}
+
+/** Re-run the matchBrainClaims greedy pairing and check trust tiers. */
+export function tierExactStats(committed: readonly BrainClaimMatch[], expected: readonly BrainExpected[]): {
+  matched: number; tierExact: number; tierExactRate: number | null; checkable: number;
+  pairs: Array<{ committedIndex: number; expectedIndex: number; trustMatch: boolean }>;
+} {
+  const used = new Set<number>();
+  const pairs: Array<{ committedIndex: number; expectedIndex: number; trustMatch: boolean }> = [];
+  expected.forEach((exp, expectedIndex) => {
+    for (let i = 0; i < committed.length; i++) {
+      if (used.has(i)) continue;
+      const c = committed[i]!;
+      if (c.lifecycle === exp.lifecycle && c.object.toLowerCase().includes(exp.value.toLowerCase())) {
+        used.add(i);
+        pairs.push({ committedIndex: i, expectedIndex, trustMatch: exp.trust !== undefined && c.trustTier === exp.trust });
+        return;
+      }
+    }
+  });
+  // Expected entries without a trust label cannot be tier-checked; they
+  // count as matched but not tier-exact-checkable. Callers in unit 31
+  // use fixtures where every entry has trust, so this is exact there.
+  const checkable = pairs.filter((p) => expected[p.expectedIndex]?.trust !== undefined);
+  return {
+    matched: pairs.length,
+    tierExact: checkable.filter((p) => p.trustMatch).length,
+    tierExactRate: checkable.length === 0 ? null : checkable.filter((p) => p.trustMatch).length / checkable.length,
+    checkable: checkable.length,
+    pairs,
+  };
+}
+
+export interface SupersessionPairResult { value: string; supersedesValue: string; ok: boolean }
+
+export function supersessionResults(committed: readonly BrainClaimMatch[], expected: readonly BrainExpected[]): SupersessionPairResult[] {
+  return expected.filter((e) => e.supersedesValue).map((pair) => {
+    const oldOk = committed.some((c) => c.object.toLowerCase().includes(pair.supersedesValue!.toLowerCase()) && c.lifecycle === 'superseded');
+    const newOk = committed.some((c) => c.object.toLowerCase().includes(pair.value.toLowerCase()) && c.lifecycle === 'active');
+    return { value: pair.value, supersedesValue: pair.supersedesValue!, ok: oldOk && newOk };
+  });
+}
+
+/** Parse the event id out of a `event:<id>:session:...` locator. */
+export function eventIdFromLocator(locator: string): string | null {
+  const parts = locator.split(':');
+  return parts[0] === 'event' && parts[1] ? parts[1] : null;
+}
+
+/** Actor-set (sorted, unique) for a claim's evidence locators via event-id join. */
+export function actorSetForLocators(locators: readonly string[], actorsByEventId: ReadonlyMap<string, string>): string[] {
+  const actors = new Set<string>();
+  for (const locator of locators) {
+    const id = eventIdFromLocator(locator);
+    const actor = id ? actorsByEventId.get(id) : undefined;
+    if (actor) actors.add(actor);
+  }
+  return [...actors].sort();
+}
+
 export function fmtPct(v: number | null | undefined): string {
   return v === null || v === undefined ? 'n/a' : `${(v * 100).toFixed(1)}%`;
 }

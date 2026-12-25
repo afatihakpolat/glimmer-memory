@@ -53,7 +53,7 @@ import { isExplicitCorrection } from './correction.js';
 import { buildVerifierUser, buildWriterUser, VERIFIER_SYSTEM, WRITER_SYSTEM } from './prompts.js';
 import { evidenceKindForEvent, evidenceLocator, excerptDigest, hasToolEvidence } from './redact.js';
 import { resolveClaimScope } from './scope-rule.js';
-import { bumpDropped, emptyOutcome, type BatchOutcome, type BrainLoopConfig, type BrainLoopDeps } from './types.js';
+import { bumpDropped, emptyOutcome, type BatchOutcome, type BrainLoopConfig, type BrainLoopDeps, type VerifierMode } from './types.js';
 import {
   BrainValidationError, parseVerifierOutput, parseWriterOutput,
   type VerifierVerdict, type WriterClaim,
@@ -127,6 +127,7 @@ export class BrainLoop {
   private readonly maxAccumulatedKeys: number;
   private readonly maxAccumulatedEvents: number;
   private readonly relatedLimit: number;
+  private readonly verifierMode: VerifierMode;
   private readonly nowMs: () => number;
   private readonly accumulated = new Map<string, AccumulatedEntry>();
   private lastOutcome: BatchOutcome | null = null;
@@ -143,6 +144,7 @@ export class BrainLoop {
     // No writer/verifier token budgets (Scope v2 amendment 8): generate
     // calls omit `maxTokens`, so the client omits `max_tokens`.
     this.relatedLimit = config.relatedLimit ?? 5;
+    this.verifierMode = config.verifierMode ?? 'off';
     this.nowMs = config.nowMs ?? (() => Date.now());
   }
 
@@ -212,10 +214,10 @@ export class BrainLoop {
     const related = await this.fetchRelated(scope, processable);
     const claims = await this.runWriter(processable, related, outcome);
     if (!claims || claims.length === 0) return outcome;
-    const verdicts = await this.runVerifier(claims, processable, related, outcome);
+    const eventsById = new Map(processable.map((event) => [event.event_id, event]));
+    const verdicts = await this.resolveVerdicts(claims, processable, related, eventsById, outcome);
     if (!verdicts) return outcome;
 
-    const eventsById = new Map(processable.map((event) => [event.event_id, event]));
     for (let index = 0; index < claims.length; index++) {
       const claim = claims[index]!;
       const verdict = verdicts.get(index);
@@ -319,6 +321,56 @@ export class BrainLoop {
   // ---------------------------------------------------------------------
   // Steps 3-4: writer + verifier
   // ---------------------------------------------------------------------
+
+  /**
+   * Verifier admission by `verifierMode` (unit 31; default flipped to
+   * 'off' in unit 32 per owner override, decision gate #14).
+   * - full: one verifier call over the whole batch; a failure returns
+   *   null and the whole batch is dropped, exactly as before.
+   * - off: synthesize `supported` / 'verifier skipped' for every claim
+   *   (no verifier call); guards in admit() still apply.
+   * - selective: skippable claims (see isVerifierSkippable) synthesize
+   *   the same verdict; the remainder gets ONE verifier call over the
+   *   subset claims and only their evidence events, with claim_index
+   *   remapped back to original indices. A subset failure drops ONLY
+   *   the remainder (they get no verdict -> verifier_missing_verdict
+   *   in the admit loop); skippable claims still commit.
+   */
+  private async resolveVerdicts(
+    claims: readonly WriterClaim[], events: readonly EnvelopeEvent[], related: readonly Claim[],
+    eventsById: Map<string, EnvelopeEvent>, outcome: BatchOutcome,
+  ): Promise<Map<number, VerifierVerdict> | null> {
+    if (this.verifierMode === 'off') {
+      return new Map(claims.map((_, index) => [index, synthesizedVerdict(index)]));
+    }
+    if (this.verifierMode === 'full') {
+      return this.runVerifier(claims, events, related, outcome);
+    }
+    const skippable: number[] = [];
+    const remainder: number[] = [];
+    for (let index = 0; index < claims.length; index++) {
+      const claim = claims[index]!;
+      const evidenceEvents = claim.evidence_event_ids
+        .map((id) => eventsById.get(id))
+        .filter((event): event is EnvelopeEvent => event !== undefined);
+      if (isVerifierSkippable(claim, evidenceEvents)) skippable.push(index);
+      else remainder.push(index);
+    }
+    const verdicts = new Map<number, VerifierVerdict>();
+    for (const index of skippable) verdicts.set(index, synthesizedVerdict(index));
+    if (remainder.length === 0) return verdicts;
+    const subsetClaims = remainder.map((index) => claims[index]!);
+    const referenced = new Set(subsetClaims.flatMap((claim) => claim.evidence_event_ids));
+    const subsetEvents = events.filter((event) => referenced.has(event.event_id));
+    const subsetVerdicts = await this.runVerifier(subsetClaims, subsetEvents, related, outcome);
+    if (!subsetVerdicts) return verdicts; // selective failure isolation
+    for (const [subsetIndex, verdict] of subsetVerdicts) {
+      const original = remainder[subsetIndex];
+      if (original === undefined) continue;
+      verdicts.set(original, { ...verdict, claim_index: original });
+    }
+    return verdicts;
+  }
 
   private async runWriter(
     events: readonly EnvelopeEvent[], related: readonly Claim[], outcome: BatchOutcome,
@@ -733,6 +785,35 @@ export function isInstructionClaim(claim: Pick<WriterClaim, 'subject' | 'predica
   return fields.some((field) =>
     /^(read_and_report|read_and|do_not|report_)/.test(field)
     || field === 'read' || field === 'report' || field === 'do_not_change');
+}
+
+/** Synthetic verdict for verifier-skipped claims (modes 'off'/'selective'). */
+export function synthesizedVerdict(index: number): VerifierVerdict {
+  return { claim_index: index, verdict: 'supported', reason: 'verifier skipped' };
+}
+
+/**
+ * Selective-mode skippability predicate (unit 31, preregistered #4):
+ * a claim may commit on the synthesized `supported` verdict without a
+ * verifier call iff ALL of:
+ * - it has at least one evidence event and every evidence event's
+ *   actor is `user` or `tool` (no assistant/system evidence);
+ * - no evidence event is an explicit correction (isExplicitCorrection);
+ * - the writer claim carries no relation_hint and no supersedes_claim_id;
+ * - evidence does not contain quoted/attributed assistant text;
+ * - claim type is not `proposal` or `question`.
+ * Any other claim keeps the verifier. Note the deliberate tension this
+ * tests: a synthesized `supported` is a tentative->solid upgrade
+ * without entailment checking; admit() guards still apply.
+ */
+export function isVerifierSkippable(claim: WriterClaim, evidenceEvents: readonly EnvelopeEvent[]): boolean {
+  if (evidenceEvents.length === 0) return false;
+  if (!evidenceEvents.every((event) => event.actor === 'user' || event.actor === 'tool')) return false;
+  if (evidenceEvents.some((event) => isExplicitCorrection(event))) return false;
+  if (claim.relation_hint !== undefined || claim.supersedes_claim_id !== undefined) return false;
+  if (containsQuotedAssistantText(evidenceEvents)) return false;
+  if (claim.type === 'proposal' || claim.type === 'question') return false;
+  return true;
 }
 
 /** Proposal 5: evidence carries quoted/attributed assistant text:

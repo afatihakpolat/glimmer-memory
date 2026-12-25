@@ -19,7 +19,7 @@
  *   GLIMMER_DECISION_TIMEOUT_MS default 3000
  *   GLIMMER_DECISION_FUNCTION_THRESHOLD default 0.5
  *   GLIMMER_EMBEDDING_BASE_URL default http://127.0.0.1:4000/v1
- *   GLIMMER_EMBEDDING_MODEL    default text-embedding-v4
+ *   GLIMMER_EMBEDDING_MODEL    default gemini-embedding-2
  *   GLIMMER_EMBEDDING_TIMEOUT_MS default 10000
  *   GLIMMER_DATA_DIR           else CLAUDE_MEM_DATA_DIR/glimmer, else
  *                              ~/.claude-mem/glimmer (separate from the
@@ -45,7 +45,7 @@ export const GLIMMER_DEFAULT_DECISION_MODEL = 'gemini-decision-1';
 export const GLIMMER_DEFAULT_DECISION_TIMEOUT_MS = 3_000;
 export const GLIMMER_DEFAULT_DECISION_FUNCTION_THRESHOLD = 0.5;
 export const GLIMMER_DEFAULT_EMBEDDING_BASE_URL = 'http://127.0.0.1:4000/v1';
-export const GLIMMER_DEFAULT_EMBEDDING_MODEL = 'text-embedding-v4';
+export const GLIMMER_DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
 export const GLIMMER_DEFAULT_EMBEDDING_TIMEOUT_MS = 10_000;
 export const GLIMMER_SQLITE_FILENAME = 'glimmer.db';
 

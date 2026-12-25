@@ -212,7 +212,10 @@ export function createGlimmerRuntime(options: GlimmerRuntimeOptions = {}): Glimm
 
   const brain = new BrainLoop({
     store, decision, llm, embeddings,
-    config: { hardLifetimeMs: config.capture.hardLifetimeMs },
+    // Unit 32 (owner override, decision gate #14): verifier OFF by
+    // default in production; 'full'/'selective' retained for
+    // benchmark/experiments via explicit BrainLoopConfig.
+    config: { hardLifetimeMs: config.capture.hardLifetimeMs, verifierMode: 'off' },
   });
 
   // Leased embeddings backfill for claims committed while embeddings

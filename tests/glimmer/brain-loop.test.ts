@@ -156,7 +156,7 @@ describe('BrainLoop', () => {
       }
       return verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User explicitly corrected to SQLite.' }]);
     });
-    const loop = new BrainLoop({ store: s, decision, llm });
+    const loop = new BrainLoop({ store: s, decision, llm, config: { verifierMode: 'full' } });
     const outcome = await loop.processFlushBatch(batchOf([event]));
 
     // Amendment 8: writer/verifier generate calls carry no token budget.
@@ -182,7 +182,7 @@ describe('BrainLoop', () => {
           evidence_event_ids: [event.event_id],
         }])
       : verifierJson([{ claim_index: 0, verdict: 'insufficient', reason: 'Only an assistant suggestion, no evidence.' }]));
-    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm });
+    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } });
     const outcome = await loop.processFlushBatch(batchOf([event]));
 
     expect(outcome.committed).toBe(0);
@@ -203,7 +203,7 @@ describe('BrainLoop', () => {
           evidence_event_ids: [event.event_id],
         }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'Tool output shows a failure.' }]));
-    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm });
+    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } });
     const outcome = await loop.processFlushBatch(batchOf([event]));
 
     expect(outcome.committed).toBe(1);
@@ -229,7 +229,7 @@ describe('BrainLoop', () => {
           evidence_event_ids: [event2.event_id],
         }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'n/a' }]));
-    const loop2 = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm2 });
+    const loop2 = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm2, config: { verifierMode: 'full' } });
     const outcome2 = await loop2.processFlushBatch(batchOf([event2]));
     expect(outcome2.committed).toBe(0);
     expect(outcome2.dropped.failure_event_non_failure_claim).toBe(1);
@@ -248,6 +248,7 @@ describe('BrainLoop', () => {
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User decision.' }]));
     const loop = new BrainLoop({
       store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: makeLlm(),
+      config: { verifierMode: 'full' },
     });
     const first = await loop.processFlushBatch(batchOf([event]));
     expect(first.committed).toBe(1);
@@ -257,6 +258,7 @@ describe('BrainLoop', () => {
 
     const loop2 = new BrainLoop({
       store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: makeLlm(),
+      config: { verifierMode: 'full' },
     });
     const second = await loop2.processFlushBatch(batchOf([event]));
     expect(second.committed).toBe(1); // idempotent replay of the same commit
@@ -279,7 +281,7 @@ describe('BrainLoop', () => {
     const llm1 = new FakeLlm((req) => req.role === 'writer'
       ? writerJson(claims)
       : verifierJson(claims.map((_, i) => ({ claim_index: i, verdict: 'supported', reason: 'User statement.' }))));
-    const loop1 = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm1 });
+    const loop1 = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm1, config: { verifierMode: 'full' } });
     expect((await loop1.processFlushBatch(batchOf(events))).committed).toBe(3);
     const cacheOld = await s.getClaimCurrent('cache', 'backend', projectScope);
     expect(cacheOld?.object).toBe('memory');
@@ -295,7 +297,7 @@ describe('BrainLoop', () => {
           evidence_event_ids: [correction.event_id], relation_hint: 'supersedes',
         }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User correction.' }]));
-    const loop2 = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm2 });
+    const loop2 = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm2, config: { verifierMode: 'full' } });
     expect((await loop2.processFlushBatch(batchOf([correction]))).committed).toBe(1);
 
     expect((await s.getClaimCurrent('cache', 'backend', projectScope))?.object).toBe('Redis');
@@ -328,7 +330,7 @@ describe('BrainLoop', () => {
       if (req.role === 'verifier') throw new Error('verifier must not be called');
       return 'not json {{{';
     });
-    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm });
+    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } });
     const outcome = await loop.processFlushBatch(batchOf([event]));
 
     expect(outcome.committed).toBe(0);
@@ -366,7 +368,7 @@ describe('BrainLoop', () => {
           evidence_event_ids: [event.event_id],
         }])
       : verifierJson([{ claim_index: 0, verdict: 'insufficient', reason: 'Tentative user statement.' }]));
-    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm });
+    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } });
     const outcome = await loop.processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(1);
     expect((await s.getClaimCurrent('cache', 'backend', projectScope))?.trust_tier).toBe('tentative');
@@ -399,7 +401,7 @@ describe('BrainLoop', () => {
           claim_index: 0, verdict: 'supported', reason: 'Same fact, independent event.',
           relation_hint: 'reinforces', duplicate_claim_id: existing!.id,
         }]));
-    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm });
+    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } });
     const outcome = await loop.processFlushBatch(batchOf([event]));
     expect(outcome.reinforced).toBe(1);
     expect(outcome.committed).toBe(0);
@@ -419,7 +421,7 @@ describe('BrainLoop', () => {
           evidence_event_ids: [event.event_id],
         }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User stated it.' }]));
-    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm });
+    const loop = new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } });
     expect((await loop.processFlushBatch(batchOf([event]))).committed).toBe(1);
     const db = s.db;
     const row = db.prepare('SELECT locator, digest FROM evidence').get() as { locator: string; digest: string };

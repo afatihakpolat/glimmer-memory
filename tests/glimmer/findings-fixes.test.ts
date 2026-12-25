@@ -112,7 +112,7 @@ describe('D1 combined-prompt sentence filtering', () => {
     const llm = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'decision', subject: 'database', predicate: 'uses', value: 'PostgreSQL', statement: 'We selected PostgreSQL for the database.', scope_kind: 'project', evidence_event_ids: [event.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'Declarative remainder states the decision.' }]));
-    const outcome = await new BrainLoop({ store: s, decision, llm }).processFlushBatch(batchOf([event]));
+    const outcome = await new BrainLoop({ store: s, decision, llm, config: { verifierMode: 'full' } }).processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(1);
     expect((await s.getClaimCurrent('database', 'uses', projectScope))?.object).toBe('PostgreSQL');
   });
@@ -122,7 +122,7 @@ describe('D1 combined-prompt sentence filtering', () => {
     const event = makeEvent({ content: 'Which database did we select and why?' });
     const decision = new FakeDecision(() => { throw new Error('must not classify pure ask'); });
     const llm = new FakeLlm(() => { throw new Error('must not write'); });
-    const outcome = await new BrainLoop({ store: s, decision, llm }).processFlushBatch(batchOf([event]));
+    const outcome = await new BrainLoop({ store: s, decision, llm, config: { verifierMode: 'full' } }).processFlushBatch(batchOf([event]));
     expect(outcome.dropped.ask_self_reference).toBe(1);
     expect(outcome.committed).toBe(0);
     expect(memoryCount(s)).toBe(0);
@@ -134,7 +134,7 @@ describe('D1 combined-prompt sentence filtering', () => {
     const llm = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'decision', subject: 'local-store', predicate: 'uses', value: 'SQLite', statement: 'We selected SQLite for the local store.', scope_kind: 'project', evidence_event_ids: [event.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User decision.' }]));
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(1);
   });
@@ -180,7 +180,7 @@ describe('D2 CodeMode ask_project discovery pollution', () => {
         { claim_index: 1, verdict: 'supported', reason: 'x' },
         { claim_index: 2, verdict: 'supported', reason: 'x' },
       ]));
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.dropped.ask_project_discovery).toBe(2);
     expect(outcome.committed).toBe(1);
@@ -209,14 +209,14 @@ describe('D3 non-primary checkout intent scope', () => {
     const llmMain = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'decision', subject: 'database', predicate: 'uses', value: 'PostgreSQL', statement: 'We selected PostgreSQL for the database.', scope_kind: 'project', evidence_event_ids: [mainEvent.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User decision.' }]));
-    expect((await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llmMain })
+    expect((await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llmMain, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([mainEvent], main.checkout_id))).committed).toBe(1);
 
     const expEvent = makeEvent({ checkout_id: exp.checkout_id, content: 'We selected SQLite for the database in the experimental checkout.' });
     const llmExp = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'decision', subject: 'database', predicate: 'uses', value: 'SQLite', statement: 'We selected SQLite for the database.', scope_kind: 'project', evidence_event_ids: [expEvent.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User decision.' }]));
-    expect((await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llmExp })
+    expect((await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llmExp, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([expEvent], exp.checkout_id))).committed).toBe(1);
 
     expect((await s.getClaimCurrent('database', 'uses', projectScope))?.object).toBe('PostgreSQL');
@@ -243,7 +243,7 @@ describe('D6 instruction claims and config-value extraction', () => {
       }
       return verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'Tool output shows the engine line.' }]);
     });
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([userEvent, toolEvent]));
     expect(outcome.committed).toBe(1);
     const current = await s.getClaimCurrent('config/db.toml', 'engine', { kind: 'checkout', project_id: PROJECT, key: primaryCheckoutId });
@@ -256,7 +256,7 @@ describe('D6 instruction claims and config-value extraction', () => {
     const llm = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'task', subject: 'read_and_report_database_engine', predicate: 'do_not_change', value: 'verbatim', statement: 'Read and report the engine verbatim.', scope_kind: 'project', evidence_event_ids: [event.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'Instruction present.' }]));
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(0);
     expect(outcome.dropped.instruction_claim).toBe(1);
@@ -276,7 +276,7 @@ describe('R6.2 instruction guard is narrow (legitimate facts commit)', () => {
     const llm = new FakeLlm((req) => req.role === 'writer'
       ? writerJson(claims)
       : verifierJson(claims.map((_, i) => ({ claim_index: i, verdict: 'supported', reason: 'Evidence states it.' }))));
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(3);
     expect(outcome.dropped.instruction_claim ?? 0).toBe(0);
@@ -381,7 +381,7 @@ describe('D4 decisions-down fallback', () => {
       primary: deadPortPrimary(),
       fallback: new StubDecision(() => decisionResult('PROCESS')),
     });
-    const outcome = await new BrainLoop({ store: s, decision, llm: writerVerifierFor(event, 'PostgreSQL') })
+    const outcome = await new BrainLoop({ store: s, decision, llm: writerVerifierFor(event, 'PostgreSQL'), config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(1);
     const counters = decision.getCounters();
@@ -396,7 +396,7 @@ describe('D4 decisions-down fallback', () => {
       primary: deadPortPrimary(),
       fallback: new StubDecision(() => decisionResult('IGNORE')),
     });
-    const outcome = await new BrainLoop({ store: s, decision, llm: writerVerifierFor(event, 'PostgreSQL') })
+    const outcome = await new BrainLoop({ store: s, decision, llm: writerVerifierFor(event, 'PostgreSQL'), config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(1);
     expect((await s.getClaimCurrent('database', 'uses', projectScope))?.object).toBe('PostgreSQL');
@@ -409,7 +409,7 @@ describe('D4 decisions-down fallback', () => {
       primary: deadPortPrimary(),
       fallback: new StubDecision(() => { throw new DecisionError('unavailable'); }),
     });
-    const outcome = await new BrainLoop({ store: s, decision, llm: writerVerifierFor(event, 'SQLite') })
+    const outcome = await new BrainLoop({ store: s, decision, llm: writerVerifierFor(event, 'SQLite'), config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(1);
     expect(decision.getCounters().fallback_fail).toBe(1);
@@ -490,7 +490,7 @@ describe('Benchmark proposal 5: verifier retry + quoted-assistant cap', () => {
       verifierCalls += 1;
       return verifierCalls === 1 ? '<<< not json >>>' : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User decision.' }]);
     });
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(verifierCalls).toBe(2);
     expect(outcome.committed).toBe(1);
@@ -505,7 +505,7 @@ describe('Benchmark proposal 5: verifier retry + quoted-assistant cap', () => {
       verifierCalls += 1;
       throw new LlmUnavailableError('unavailable');
     });
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(verifierCalls).toBe(1);
     expect(outcome.committed).toBe(0);
@@ -518,7 +518,7 @@ describe('Benchmark proposal 5: verifier retry + quoted-assistant cap', () => {
     const llm1 = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'decision', subject: 'database', predicate: 'uses', value: 'SQLite', statement: 'Use SQLite for the brain store.', scope_kind: 'project', evidence_event_ids: [quoted.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'Evidence present.' }]));
-    expect((await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm1 })
+    expect((await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm1, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([quoted]))).committed).toBe(1);
     expect((await s.getClaimCurrent('database', 'uses', projectScope))?.trust_tier).toBe('tentative');
 
@@ -526,7 +526,7 @@ describe('Benchmark proposal 5: verifier retry + quoted-assistant cap', () => {
     const llm2 = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'decision', subject: 'database', predicate: 'uses', value: 'PostgreSQL', statement: 'We selected PostgreSQL for the database.', scope_kind: 'project', evidence_event_ids: [direct.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'User decision.' }]));
-    expect((await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm2 })
+    expect((await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm: llm2, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([direct]))).committed).toBe(1);
     expect((await s.getClaimCurrent('database', 'uses', projectScope))?.trust_tier).toBe('solid');
   });
@@ -542,7 +542,7 @@ describe('R6.1 quoted-assistant cap (brain-08 shape)', () => {
     const llm = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'decision', subject: 'database', predicate: 'uses', value: 'SQLite', statement: 'Use SQLite for the brain store.', scope_kind: 'project', evidence_event_ids: [event.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'Quoted text states SQLite.' }]));
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(1);
     expect((await s.getClaimCurrent('database', 'uses', projectScope))?.trust_tier).toBe('tentative');
@@ -554,7 +554,7 @@ describe('R6.1 quoted-assistant cap (brain-08 shape)', () => {
     const llm = new FakeLlm((req) => req.role === 'writer'
       ? writerJson([{ type: 'decision', subject: 'database', predicate: 'uses', value: 'SQLite', statement: 'The brain store uses SQLite.', scope_kind: 'project', evidence_event_ids: [event.event_id] }])
       : verifierJson([{ claim_index: 0, verdict: 'supported', reason: 'Assistant reports the store.' }]));
-    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm })
+    const outcome = await new BrainLoop({ store: s, decision: new FakeDecision(() => decisionResult('PROCESS')), llm, config: { verifierMode: 'full' } })
       .processFlushBatch(batchOf([event]));
     expect(outcome.committed).toBe(1);
     expect((await s.getClaimCurrent('database', 'uses', projectScope))?.trust_tier).toBe('solid');

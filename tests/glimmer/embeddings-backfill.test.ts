@@ -229,7 +229,10 @@ describe('embeddings backfill', () => {
     const claim = await createClaim(runtime!.store, 'Runtime claim committed without a vector.');
     const counters = await runtime!.runEmbeddingBackfill({ limit: 10, workerId: 'operator' });
     expect(counters.filled).toBe(1);
-    const hits = await runtime!.store.searchVectors({ queryVector: [1, 0], scope: projectScope(PROJECT), model: MODEL, limit: 5 });
+    // Backfill runs under the runtime's configured (default) model,
+    // which changed from text-embedding-v4 to gemini-embedding-2 in
+    // unit 32 — query the model the runtime actually filled.
+    const hits = await runtime!.store.searchVectors({ queryVector: [1, 0], scope: projectScope(PROJECT), model: runtime!.config.embeddings.model, limit: 5 });
     expect(hits.map((h) => h.version_id)).toEqual([claim.version_id]);
     runtime!.close();
   });

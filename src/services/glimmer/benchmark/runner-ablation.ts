@@ -1,6 +1,6 @@
 /**
  * Embeddings ablation (unit 22): reuse the §3 seeded store (real
- * :4000 text-embedding-v4 vectors backfilled at seed time), then run
+ * :4000 gemini-embedding-2 vectors backfilled at seed time), then run
  * the same 6 queries through dense (searchVectors limit 5) and
  * FTS-only (searchText limit 5) retrieval at store level.
  */
@@ -33,7 +33,7 @@ export async function runAblation(seeded: SeededAskStore): Promise<AblationRow[]
     { kind: 'project' as const, project_id: seeded.resolved.project_id, key: null },
   ];
   const { OpenAiCompatibleEmbeddingsEndpoint } = await import('../endpoints/embeddings.js');
-  const emb = new OpenAiCompatibleEmbeddingsEndpoint({ baseUrl: 'http://127.0.0.1:4000/v1', model: 'text-embedding-v4', timeoutMs: 10_000 });
+  const emb = new OpenAiCompatibleEmbeddingsEndpoint({ baseUrl: 'http://127.0.0.1:4000/v1', model: 'gemini-embedding-2', timeoutMs: 10_000 });
   const rows: AblationRow[] = [];
   for (const q of ABLATION_QUERIES) {
     const expectedIds = q.expectedKeys.map((k) => seeded.claimIds.get(k)!).filter(Boolean);
