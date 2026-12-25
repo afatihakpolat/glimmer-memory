@@ -15,10 +15,14 @@ approved** (#20, #25, #30, #38, #52, #63). The Glimmer dashboard
 mission (swarm `sw_6d241b95`, units 28–30: backend data routes,
 Viewer Glimmer section, final gates) is also **done and
 individually approved** (#12, #17 after the R2.1 repair, #22).
-There are **no open implementation tasks** in any of the five
+The verifier-ablation mission (swarm `sw_5b97bd85`, units
+31–33: ablation harness + live run, verifier-off default +
+`gemini-embedding-2`, final gates) is also **done and
+individually approved** (#13, #19, #23).
+There are **no open implementation tasks** in any of the six
 swarms. The remaining work is the coordinator-requested final
 integrated review, the fork-only commit decision for the
-dashboard work, and deferred phases/findings. Do not reopen
+verifier-ablation work, and deferred phases/findings. Do not reopen
 completed tasks except on a new verifier finding.
 
 ## Open — next acceptance gate
@@ -44,10 +48,14 @@ completed tasks except on a new verifier finding.
   expects) + 17 touched files (406 pass) + browser suites
   (45 pass / 1 pre-existing harness artifact) = 817 pass / 1
   fail, typecheck and build exit 0
-  (`../../glimmer-dashboard-gates.md`; approved #22). What
+  (`../../glimmer-dashboard-gates.md`; approved #22). The
+  verifier-ablation recount is the gates in `sw_5b97bd85`:
+  typecheck:root + build exit 0, 24 touched files 206 pass /
+  0 fail, §4 rerun under verifier-off + `gemini-embedding-2`
+  (`../../glimmer-verifier-gates.md`; approved #23). What
   remains is the verifier's integrated review of Phase 1 +
   Phase 2 Step A + the continuation + hardening + the
-  dashboard together. Do not mark any phase finally approved
+  dashboard + the verifier ablation together. Do not mark any phase finally approved
   until that review happens. Background: the flake fixes were
   `@freshness-ask` #61 (approved #63) and `@sqlite-store` #62
   (total-order `getClaimCurrent`, approved #65, swarm
@@ -119,17 +127,28 @@ completed tasks except on a new verifier finding.
   (5/9 → 5/13); F1 claim dropping the "why". Each needs its own
   reviewed fix unit; do not treat the individual approvals above
   as fixing these.
-- [ ] **T10. Commit the dashboard tree.** Work through the
-  pre-daily hardening is committed (HEAD `7d37d4776`); the
-  dashboard work (`sw_6d241b95`, units 28–30) is still
+- [ ] **T10. Commit the verifier-ablation tree.** Work through
+  the dashboard is committed (HEAD `5e13d2349`); the
+  verifier-ablation work (`sw_5b97bd85`, units 31–33) is still
   uncommitted on `feature/glimmer-project-memory`, verified
-  at the dashboard gates (`../../glimmer-dashboard-gates.md`).
+  at the verifier gates (`../../glimmer-verifier-gates.md`).
   Commit only to OUR fork
   (`afatihakpolat/glimmer-memory`); never push upstream or open
   a PR. The `runtime-visibility` MCP spot suite named in the
   gates task was not found in the tree (re-searched at the
   hardening gates, still absent) and its Phase-1 coverage is not
   re-proven — re-locate or drop the name before citing it again.
+- [ ] **Verifier findings carried forward (no `src/` scope in
+  units 31–33):** brain-02 supersession is nondeterministic
+  under both modes (ablation `off` 2/2, unit 33 §4 rerun
+  under `off` NO — gates §5, not a code defect); `runner-brain.ts`
+  made-up checkout ids scope intent claims to a non-registered
+  checkout so `embedAfterCommit` misses (fixed only in
+  `runner-brain-ablation.ts`); embedding backfill drain
+  unmeasured (startup limit 100/run, fire-and-forget); no
+  wiring test asserting the composed `verifierMode: 'off'`
+  pin; ask/§5 numbers not comparable to the v4 baseline after
+  the embedding switch. Each needs its own reviewed unit.
 - [ ] **T11. Persist claim `type` (dashboard follow-up).** The
   dashboard filters on `predicate` because claim type is
   validated at write time but never persisted (decision:
@@ -230,3 +249,20 @@ completed tasks except on a new verifier finding.
   `../../decisions/2026/12/decision_glimmer_dashboard_20261225.md`;
   operator section in `../../glimmer-operator.md`.
   Final integrated approval still pending F1 above.
+- Verifier ablation, swarm `sw_5b97bd85` (units 31–33, all
+  individually approved): ablation harness + live run (unit
+  31, approved #13 — `verifierMode` full/off/selective,
+  10 new frozen fixtures, 20 × 3 live runs, preregistered
+  gate FAILED for both `selective` and `off`, recommendation
+  keep full; evidence `../../glimmer-verifier-ablation.md`);
+  verifier-off default + `gemini-embedding-2` (unit 32,
+  approved #19 — owner override #14, decision appendix
+  appended to the ablation report); final gates (unit 33,
+  approved #23 — typecheck:root + build exit 0, 24 suites
+  206 pass, §4 rerun under the new defaults, host bookends
+  identical; evidence `../../glimmer-verifier-gates.md`).
+  Decision:
+  `../../decisions/2026/12/decision_glimmer_verifier_off_20261225.md`;
+  operator Brain pipeline section in
+  `../../glimmer-operator.md`. Final integrated approval
+  still pending F1 above.

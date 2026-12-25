@@ -29,8 +29,9 @@ unchanged.
 
 ## LLM endpoint
 
-The brain (decision, writer, verifier) and ask synthesis run against a
-local OpenAI-compatible endpoint. Defaults:
+The brain (decision and writer, plus the verifier only when a caller
+explicitly enables it — see [Brain pipeline](#brain-pipeline)) and ask
+synthesis run against a local OpenAI-compatible endpoint. Defaults:
 
 | Setting | Default |
 |---|---|
@@ -66,17 +67,24 @@ unchanged status.
 | Setting | Default |
 |---|---|
 | Base URL | `http://127.0.0.1:4000/v1` (`GLIMMER_EMBEDDING_BASE_URL`) |
-| Model | `text-embedding-v4` (`GLIMMER_EMBEDDING_MODEL`) |
+| Model | `gemini-embedding-2` (`GLIMMER_EMBEDDING_MODEL`) |
 | Timeout | 10 s (`GLIMMER_EMBEDDING_TIMEOUT_MS`) |
 | API key | none by default (`GLIMMER_EMBEDDING_API_KEY` if the proxy requires one) |
 
-The default model probed live on 2026-12-25 returns 4096-dimensional
-vectors; `gemini-embedding-001` returns 3072. Because the endpoint is
-a local LiteLLM proxy, a cloud embedding model can be selected
-through the proxy by changing `GLIMMER_EMBEDDING_MODEL` (and the
-proxy's own routing) without code changes — stored vectors are
-filtered by model, so vectors from a different model are never
-searched. An invalid `GLIMMER_EMBEDDING_TIMEOUT_MS` fails fast at
+The default model probed live on 2026-12-25 returns 3072-dimensional
+vectors (the previous default, `text-embedding-v4`, returned 4096;
+`gemini-embedding-001` also returns 3072). Because the endpoint is a
+local LiteLLM proxy, a cloud embedding model can be selected through
+the proxy by changing `GLIMMER_EMBEDDING_MODEL` (and the proxy's own
+routing) without code changes — stored vectors are filtered by model,
+so vectors from a different model are never searched. Switching the
+default therefore leaves existing `text-embedding-v4` rows in the
+store, unqueried under the new default; at startup the leased
+backfill fills `gemini-embedding-2` rows for already-committed claims
+missing one (fire-and-forget, counters only, never blocking ask or
+startup; limit 100 per startup run — drain by calling
+`runEmbeddingBackfill` repeatedly until no new-model rows are
+missing; no drain count was measured in unit 33). An invalid `GLIMMER_EMBEDDING_TIMEOUT_MS` fails fast at
 config load with a content-free error code.
 
 ## Decision endpoint
@@ -143,6 +151,35 @@ rollback: it restores generative-only decisions without touching
 stored Glimmer data. The full Glimmer rollback below (flag-off plus
 removing the Glimmer database) is unchanged and still removes the
 decision service from the path entirely.
+
+## Brain pipeline
+
+On each capture flush, the `BrainLoop` classifies each event with the
+decision endpoint (explicit user corrections always process), asks the
+writer LLM for atomic claims, and then admits them. **The verifier
+step is off by default** (`verifierMode: 'off'`, pinned explicitly in
+the production composition): every writer claim synthesizes a
+`supported` verdict and goes through the same deterministic admission
+guards as before — failure-event, ask-signature, instruction-claim and
+scope rules, the quoted-assistant tentative cap, and the correction
+override — but no verifier LLM call is made. `BrainLoopConfig`
+still accepts `verifierMode: 'full'` (one verifier call over the whole
+batch) or `'selective'` (verify only claims that are not
+deterministically skippable from user/tool evidence) for benchmark
+and experiment runs; the production composition does not use them.
+
+Why off: the unit 31 ablation over 20 transcripts × 3 modes
+(`docs/glimmer-verifier-ablation.md`) found `off` and `full` within
+one claim on precision (41.4% vs 42.3%) with better recall for `off`
+(66.7% vs 61.1%), supersession correct in `off` on both correction
+pairs (2/2 vs 0/2 for `full` — the verifier actively broke correction
+batches), and a paired latency median 3,301 ms lower. The accepted
+cost, recorded as an owner override of the preregistered gate, is
+more high-trust pollution (15 vs 13 claims across 20 transcripts):
+assistant-sourced suggestions can commit at `solid` trust unless a
+deterministic guard stops them. Re-enable a mode only by changing
+the composition pin (or a test/benchmark `BrainLoopConfig`), not by
+reintroducing a verifier call in the default path.
 
 ## Data directory
 

@@ -9,8 +9,10 @@ continuation implemented and individually approved on 2026-12-25
 the Glimmer dashboard (Viewer section + `/api/glimmer` data
 routes) implemented and individually approved on 2026-12-25
 (swarm `sw_6d241b95`, units 28–30: #12, #17 after the R2.1
-repair, #22). **No phase is final-integrated-approved**
-(see `tasks.md` F1). Base:
+repair, #22); the verifier ablation and verifier-off default
+implemented and individually approved on 2026-12-25
+(swarm `sw_5b97bd85`, units 31–33: #13, #19, #23).
+**No phase is final-integrated-approved** (see `tasks.md` F1). Base:
 branch feature/glimmer-project-memory at
 `862d55d36a6231c0e78bf5361e5359b354ccdf19` (v17.20.1); all work,
 including the continuation, is uncommitted in the working tree.
@@ -50,6 +52,14 @@ Entry points, in order:
    dashboard decision
    [`../../decisions/2026/12/decision_glimmer_dashboard_20261225.md`](../../decisions/2026/12/decision_glimmer_dashboard_20261225.md),
    and the dashboard section of
+   [`../../glimmer-operator.md`](../../glimmer-operator.md).
+9. Verifier ablation evidence (`sw_5b97bd85`): ablation report
+   [`../../glimmer-verifier-ablation.md`](../../glimmer-verifier-ablation.md)
+   (unit 31, with the unit 32 Decision appendix), final gates
+   [`../../glimmer-verifier-gates.md`](../../glimmer-verifier-gates.md)
+   (unit 33), and decision record
+   [`../../decisions/2026/12/decision_glimmer_verifier_off_20261225.md`](../../decisions/2026/12/decision_glimmer_verifier_off_20261225.md);
+   operator Brain pipeline section in
    [`../../glimmer-operator.md`](../../glimmer-operator.md).
 
 Do not copy facts from (2)–(6) into this folder; link to them. Board posts
@@ -299,6 +309,53 @@ full evidence in
   ports, no worker, no `GLIMMER_PROJECT_MEMORY` in host
   settings) identical pre/post; no host deploy/re-sync,
   no commit in the mission.
+
+## Acceptance criteria (Verifier ablation, `sw_5b97bd85`)
+
+Individually approved per unit (#13, #19, #23); final
+integrated approval still pending. The preregistered gate
+was recorded before any live run (decision #4) and
+**failed for both `selective` and `off`** — the verifier-off
+default is an owner override of that gate, not a gate pass.
+Local and guarded-live checks only — not production
+evidence. Decision record:
+[`../../decisions/2026/12/decision_glimmer_verifier_off_20261225.md`](../../decisions/2026/12/decision_glimmer_verifier_off_20261225.md);
+evidence in
+[`../../glimmer-verifier-ablation.md`](../../glimmer-verifier-ablation.md)
+and [`../../glimmer-verifier-gates.md`](../../glimmer-verifier-gates.md).
+
+- A23. `BrainLoopConfig.verifierMode` is one `VerifierMode`
+  (`'full' | 'off' | 'selective'`, defined once in
+  `brain/types.ts`): `full` = one verifier call over the
+  whole batch, whole-batch drop on failure; `off` = no
+  verifier call, every claim synthesizes `supported` through
+  the unchanged deterministic `admit()` guards; `selective`
+  = per-claim `isVerifierSkippable` partition, one subset
+  verifier call for the remainder, subset-only failure drop.
+  Default is `'off'` and the production composition pins
+  `'off'` explicitly — both must change together.
+- A24. Ablation evidence: 20 transcripts (existing 10 +
+  10 new frozen fixtures, `expected.trust` on every entry)
+  × 3 modes on real `:4000` / `:8104`, failures in
+  denominators, paired per-transcript table, calls/tokens
+  by role, solid/high-trust pollution, supersession and
+  tier-exact metrics. Result: `off` 41.4% / 66.7%
+  precision/recall micro, supersession 2/2 vs `full` 0/2,
+  high-trust pollution 15 vs 13 (accepted cost +2/20);
+  `selective` 37.0% / 55.6%, tokens only −14%, supersession
+  0/2 — not adopted.
+- A25. Default embedding model is `gemini-embedding-2`
+  (3072 dims, `GLIMMER_DEFAULT_EMBEDDING_MODEL`); old
+  `text-embedding-v4` rows remain unqueried, startup
+  backfill limit 100/run fills new-model rows. Gates:
+  `npm run typecheck:root` and `npm run build` exit 0;
+  24 touched suites individually 206 pass / 0 fail;
+  §4 brain rerun under the new defaults (5/13 precision,
+  5/9 recall, pollution 8, brain-02 NO — single-pass,
+  writer-nondeterministic); live suites actually run
+  (`embeddings-live` 3072, `brain-live`, `section1-live-real`).
+  Viewer typecheck not run (viewer untouched). No host
+  deploy, no commit.
 
 ## Explicitly not in Phase 1
 

@@ -473,3 +473,138 @@ npm run build       # exit 0; keep worker-service.cjs + viewer-bundle.js only
 ```
 
 Full per-file evidence is in `../../glimmer-dashboard-gates.md`.
+
+## Chronology — Verifier ablation (2026-12-25, swarm `sw_5b97bd85`)
+
+Same isolated environment as the earlier swarms (absolute Bun
+1.5.0 under the temp phase0 home, `HOME`/`USERPROFILE`
+pointed there, `BUN_INSTALL` unset), unless a limitation is
+stated. Local and guarded-live checks only — not production
+evidence. Board posts below are in `sw_5b97bd85`.
+
+- **#3/#4/#5 Planning, pre-registration, contract.** Advisor
+  #3 verified BrainLoop (`loop.ts` verifier → `admit()`, trust
+  keyed on verdict) and objected that the granularity,
+  skippable predicate, no-verifier semantics, numeric
+  Unit-2 thresholds and fixture set were undefined before
+  live runs. Coordinator #4 adopted all five verbatim:
+  per-claim partition with one subset verifier call;
+  `isVerifierSkippable` predicate (all evidence actors in
+  `{user, tool}`, no explicit correction, no relation/
+  supersede hint, no quoted-assistant text, type not
+  `proposal`/`question`); synthesize `supported` through
+  unchanged `admit()`; selective failure drops only the
+  subset; new frozen `fixtures-brain-ablation.ts` without
+  mutating the hashed `BRAIN_TRANSCRIPTS`. Unit-2 numeric
+  gate: solid/high-trust pollution equality (zero
+  tolerance), supersession on every pair, precision within
+  one non-solid claim, and tokens −30% or paired p50 −15%;
+  otherwise keep full. Contract #5 froze the single-owner
+  surface (`brain/{types,loop,prompts}.ts`,
+  `benchmark/**`, `verifier-mode.test.ts`, ablation report).
+- **#9/#10/#13 Unit 31, ablation.** Approved #13 after
+  independent verification, including a 3-transcript ×
+  3-mode live rerun reproducing the gate outcome (abl-09
+  selective/off commit both sides; brain-02 supersession
+  FAIL in full/selective, PASS in off — mechanism differed
+  between runs). `VerifierMode` defined once in
+  `brain/types.ts` (default `'full'` at this stage);
+  `isVerifierSkippable` + per-claim partition in
+  `brain/loop.ts`; `prompts.ts` unchanged. Fixtures frozen
+  and hashed before the live run (ablation
+  `73c3d0ed…`, existing brain `85d3973a…` unchanged).
+  Live: 20 transcripts × 3 modes, real `:4000`
+  `gemini-decision-1` + `:8104` `muse-glimmer-1.5-30b` +
+  `text-embedding-v4`, 0 batch errors. Headline micro
+  precision/recall: full 42.3%/61.1%, off 41.4%/66.7%,
+  selective 37.0%/55.6%; high-trust pollution 13/15/15;
+  supersession 0/2, 2/2, 0/2; selective verifier tokens
+  only −14%. **Preregistered gate FAILED for both
+  `selective` and `off`**; worker recommended keep full.
+  Defects found, unfixed: supersession broken in full and
+  selective on both pairs; abl-09 mixed-contradiction
+  commits both sides under selective/off; matcher
+  object-substring artifacts on brain-05/06, abl-05/06;
+  `runner-brain.ts` made-up checkout ids break
+  `embedAfterCommit` (fixed only in the ablation runner).
+  Checks: verifier-mode 16, brain-loop 12, findings-fixes
+  31, fallback 2, section1-e2e 2, benchmark-metrics 13,
+  typecheck:root exit 0.
+- **#14/#16/#17/#19 Unit 32, owner override + embedding
+  switch.** Coordinator #14 overrode the failed gate by
+  owner decision: verifier off by default (precision within
+  one claim, better recall, supersession 2/2 vs 0/2,
+  paired latency −3,301 ms; accepted cost +2 high-trust
+  pollution/20) and switched the embedding default to
+  `gemini-embedding-2` (probed 3072d). Advisor #16
+  required recording the fail not a pass, the dual-source
+  drift risk, a full `BrainLoop` construction audit, and
+  flagged the bundled embedding switch as confounding
+  unit 33. Approved #19: default flipped
+  (`loop.ts: config.verifierMode ?? 'off'`, composition
+  pin in `index.ts`), `full`/`selective` retained, verdict-
+  dependent tests pinned to explicit `'full'`, 5 new
+  no-config default-off tests (all assert 0 verifier
+  calls), `GLIMMER_DEFAULT_EMBEDDING_MODEL =
+  'gemini-embedding-2'`, operator Brain pipeline section,
+  Decision appendix appended to the ablation report
+  (results untouched). Verifier noted one extra harmless
+  `full` pin (12, not 11) and the operator doc's missing
+  backfill limit-100 caveat (added in this docs pass).
+  Checks: 14 suites individually green (incl. verifier-mode
+  21 tests) including `embeddings-live` (3072 dims).
+- **#20/#21/#23 Unit 33, final gates.** Approved #23.
+  `typecheck:root` + `npm run build` exit 0; kept bundles
+  `worker-service.cjs` and `transcript-watcher.cjs`
+  (HEAD watcher bundle had zero glimmer markers — stale,
+  pre-existing), `mcp-server.cjs` byte-identical, churn
+  restored. `BENCH_ONLY=4` §4 rerun under the new
+  defaults: 5/13 precision, 5/9 recall, pollution 8,
+  brain-02 NO, p50/p95 3068/15050 ms — identical counts
+  to pre-rerun HEAD §4; the brain-02 difference from the
+  ablation `off` subset is writer nondeterminism (FTS
+  related retrieval; embeddings post-commit only). 24
+  suites individually 206 pass / 0 fail; live suites
+  actually ran (`embeddings-live` 3072, `brain-live`
+  committed=1, `section1-live-real` stages A–F).
+  Host bookends identical. Verifier did not re-run the
+  build or the benchmark rerun (mutating) and did not
+  recheck DB-trio hashes; viewer typecheck excluded per
+  brief. Evidence: `../../glimmer-verifier-gates.md`.
+  No `src/` defects found; remaining gaps are in its §5
+  (see `tasks.md`).
+
+## Deviations added by the verifier ablation (all disclosed)
+
+- The owner override ships a default that failed the
+  preregistered gate — recorded as such in the decision
+  record, not as a gate pass.
+- `off` is set in two places (`BrainLoopConfig` default
+  and the `index.ts` composition pin); both must change
+  together. No wiring test asserts the composed mode.
+- The embedding switch shipped in the same unit as the
+  verifier flip, so unit 33 §4/ask numbers are not cleanly
+  attributable; the embedding-independence argument is by
+  code path, not by an isolation rerun.
+- Selective mode measures partition + subset prompt, not
+  pure verifier removal, and its failure isolation
+  (subset-only drop) is a confound/benefit separate from
+  verification.
+- The unit 33 build kept `transcript-watcher.cjs`, which
+  the continuation gates had restored as non-delivery
+  churn — here the HEAD bundle carried no glimmer markers
+  at all, so keeping the rebuilt bundle was the
+  marker-correct choice.
+
+Verifier gate commands (same isolated environment):
+
+```sh
+bun test tests/glimmer/verifier-mode.test.ts   # 21 pass
+bun test tests/glimmer/brain-loop.test.ts      # 12 pass
+bun test tests/glimmer/findings-fixes.test.ts  # 31 pass
+npm run typecheck:root  # exit 0
+npm run build           # exit 0; keep worker-service + transcript-watcher only
+BENCH_ONLY=4 bun src/services/glimmer/benchmark/run.ts  # §4 rerun
+```
+
+Full per-file evidence is in `../../glimmer-verifier-gates.md`.

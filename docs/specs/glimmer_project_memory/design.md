@@ -2,13 +2,17 @@
 
 Status: as implemented and individually verified on 2026-12-25
 (Phase 1, Phase 2 Step A, the OpenCode completion continuation
-`sw_11e51b9a` — tasks 19–21 individually approved — and the
+`sw_11e51b9a` — tasks 19–21 individually approved — the
 Glimmer dashboard `sw_6d241b95` — units 28–30 individually
-approved; none final-integrated-approved). The continuation
-changed the ask freshness gate (flush barrier, below) and
-excluded ask traffic from claim evidence; the dashboard adds
-a read-only store port, `GlimmerRoutes`, and a capability-gated
-Viewer branch (below); see `implementation-notes.md`.
+approved — and the verifier ablation `sw_5b97bd85` — units
+31–33 individually approved; none final-integrated-approved).
+The continuation changed the ask freshness gate (flush barrier,
+below) and excluded ask traffic from claim evidence; the
+dashboard adds a read-only store port, `GlimmerRoutes`, and a
+capability-gated Viewer branch (below); the verifier ablation
+made the verifier off by default and switched the embedding
+default to `gemini-embedding-2` (below); see
+`implementation-notes.md`.
 Requirements: `requirements.md`. Verification chronology:
 `implementation-notes.md`. Operator-facing behaviour:
 `../../glimmer-operator.md`. Phase 2 Step A decisions:
@@ -33,7 +37,7 @@ bundles were changed only by `npm run build` (task 7, #57).
 capture/ (envelope, project-resolution, accumulator, ingest)
     │  FlushBatch via onFlush (RAM only, bounded)
     ▼
-brain/ (decision dispatch → writer → verifier → admission → commit)
+brain/ (decision dispatch → writer → verifier (off by default) → admission → commit)
     │  BrainStore only — no SQL, no filesystem writes
     │  decision head (Phase 2 Step A): FallbackDecisionEndpoint
     │    primary DecisionsDecisionEndpoint (:4000 /decisions)
@@ -108,11 +112,15 @@ is now a base to which `/decisions` is appended, not a full URL.
   writer. Deterministic override: an `actor: user` correction/decision
   event processes even when the classifier says IGNORE (assistant
   correction-shaped text never overrides). Writer produces strict-JSON
-  atomic claims, runtime-validated; verifier judges each claim
-  supported / contradicted / insufficient against the original
-  redacted evidence. Admission: supported → `solid` (`confirmed` only
-  with tool/file/test evidence); insufficient + user/tool →
-  `tentative`; insufficient + assistant-only or contradicted → drop.
+  atomic claims, runtime-validated; admission then runs by
+  `verifierMode` (see Verifier modes below). Under the default `off`
+  mode no verifier judges the claims: every claim synthesizes a
+  `supported` verdict through the same deterministic guards. Under
+  `full`, the verifier judges each claim supported / contradicted /
+  insufficient against the original redacted evidence and admission
+  is: supported → `solid` (`confirmed` only with tool/file/test
+  evidence); insufficient + user/tool → `tentative`; insufficient +
+  assistant-only or contradicted → drop.
   Commits go only through `commitTransaction` with deterministic
   idempotency keys (sorted event ids + claim index); a stale-revision
   error triggers one refetch-and-retry, then a conflict counter.
@@ -309,6 +317,59 @@ surface over the existing store, not a new write path.
   evidence `digest`/`actor` and dependency `fingerprint`
   are nullable in the UI render.
 
+## Verifier modes and embedding default (swarm `sw_5b97bd85`)
+
+Decision: `../../decisions/2026/12/decision_glimmer_verifier_off_20261225.md`
+(owner override of the preregistered ablation gate, which
+failed for both `selective` and `off`; coordinator
+pre-registration #4, gate #14). Evidence:
+`../../glimmer-verifier-ablation.md` (unit 31) and
+`../../glimmer-verifier-gates.md` (unit 33).
+
+- **`VerifierMode` defined once** in `src/services/glimmer/brain/types.ts`
+  (`VERIFIER_MODES` + `Record<VerifierMode, …>` labels);
+  `BrainLoopConfig.verifierMode` defaults to `'off'`
+  (`loop.ts: config.verifierMode ?? 'off'`) and
+  `src/services/glimmer/index.ts` pins `verifierMode: 'off'`
+  in the production composition — both must change together.
+- **`off` (default):** no verifier call; every writer claim
+  synthesizes `{verdict: "supported", reason: "verifier
+  skipped"}` through the unchanged deterministic `admit()`
+  (failure-event, ask-signature, instruction-claim and scope
+  guards, quoted-assistant tentative cap, correction
+  override). Accepted cost, recorded as the override:
+  assistant-sourced suggestions can commit at `solid`
+  (ablation high-trust pollution 15 vs 13 for `full` over
+  20 transcripts). Revisit trigger: a manual store audit
+  finds assistant-sourced `solid` claims in production.
+- **`full` (retained):** one verifier call over the whole
+  batch; failure drops the whole batch (unchanged from
+  before unit 31). **`selective` (retained, not adopted):**
+  per-claim partition via the pure exported
+  `isVerifierSkippable` (all evidence actors in
+  `{user, tool}`; no explicit-correction evidence; no
+  `relation_hint` / `supersedes_claim_id`; no quoted-assistant
+  text; type not `proposal`/`question`); skippable claims
+  synthesize a verdict, the remainder get one verifier call
+  over the subset claims and only their evidence (indices
+  remapped); subset failure drops only the remainder.
+  Confound: subset prompting loses sibling-claim context
+  (abl-09 probe). The ablation's `selective` token saving
+  was only −14% and supersession 0/2.
+- **Embedding default:** `GLIMMER_DEFAULT_EMBEDDING_MODEL`
+  is `gemini-embedding-2` (3072 dims; previously
+  `text-embedding-v4`, 4096). Stored vectors are
+  model-filtered, so old rows remain unqueried; the startup
+  leased backfill fills new-model rows at a limit of 100
+  per run (drain by repeated `runEmbeddingBackfill` calls;
+  no drain count measured). The ablation numbers were
+  collected on `text-embedding-v4`; the unit 33 §4 rerun
+  under the new defaults is single-pass and
+  writer-nondeterministic (brain-02 NO under `off` in that
+  pass), so supersession is not a proven advantage of the
+  default. Ask/§5 numbers are not comparable to the v4
+  baseline.
+
 ## Known deviations from the #18 sketch (accepted, not drift)
 
 Recorded in the owning handoffs and re-verified; do not “fix” them
@@ -348,12 +409,13 @@ silently — they follow from the frozen contract:
 - No cloud calls except guarded `127.0.0.1:4000` / `:8104` live smoke
   tests. Tests use isolated HOME + `CLAUDE_MEM_DATA_DIR` temp dirs; the
   host `~/.claude-mem` is never written.
-- Work through the pre-daily hardening is committed on branch
-  `feature/glimmer-project-memory` (HEAD `7d37d4776`); the
-  dashboard work (`sw_6d241b95`) is uncommitted on top of it.
-  Dashboard kept bundles (`../../glimmer-dashboard-gates.md`
-  §2.1): `plugin/scripts/worker-service.cjs(.map)` and
-  `plugin/ui/viewer-bundle.js` only; `server-service`,
-  `transcript-watcher` and `worker-dependencies` bundles were
+- Work through the dashboard is committed on branch
+  `feature/glimmer-project-memory` (HEAD `5e13d2349`); the
+  verifier-ablation work (`sw_5b97bd85`, units 31–33) is
+  uncommitted on top of it. Verifier kept bundles
+  (`../../glimmer-verifier-gates.md` §1):
+  `plugin/scripts/worker-service.cjs(.map)` and
+  `plugin/scripts/transcript-watcher.cjs(.map)` only;
+  `server-service` and `worker-dependencies` bundles were
   restored as unrelated churn and `mcp-server.cjs` was
   byte-identical.

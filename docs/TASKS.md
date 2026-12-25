@@ -10,10 +10,11 @@ Pointer-only. Feature-level detail lives in
   pre-daily hardening (`sw_1ed6cd0e`, units 22–27 individually
   approved #20/#25/#30/#38/#52/#63) + Glimmer dashboard
   (`sw_6d241b95`, units 28–30 individually approved
-  #12/#17/#22).
-- [ ] **Commit decision (T10):** dashboard work uncommitted
-  on `feature/glimmer-project-memory` (HEAD `7d37d4776`) —
-  commit to OUR fork only, never upstream / no PR.
+  #12/#17/#22) + verifier ablation (`sw_5b97bd85`, units 31–33
+  individually approved #13/#19/#23).
+- [ ] **Commit decision (T10):** verifier-ablation work
+  uncommitted on `feature/glimmer-project-memory` (HEAD
+  `5e13d2349`) — commit to OUR fork only, never upstream / no PR.
 
 ## Open findings from hardening (need reviewed fix units)
 
@@ -26,10 +27,24 @@ scope for the gate or the docs pass.
 - [ ] Ask correctness/latency regression vs baseline
   (ask-02 flip; `embedding_unavailable` on rerun rows).
 - [ ] Brain precision worsened (5/9 → 5/13); brain-02
-  supersession still NO.
+  supersession nondeterministic under both modes (ablation
+  `off` 2/2, unit 33 §4 rerun under `off` NO).
 - [ ] F1 committed claim dropped the "why" (capture fidelity).
 - [ ] Live re-proof of T7 checkout invalidation (R5 gap: no impl
   claim seeded) and of D3 worktree scoping before daily reliance.
+
+## Open findings from verifier ablation (need reviewed fix units)
+
+Source: `glimmer-verifier-gates.md` §5 and
+`specs/glimmer_project_memory/tasks.md`.
+
+- [ ] `runner-brain.ts` made-up checkout ids break
+  `embedAfterCommit` (fixed only in `runner-brain-ablation.ts`).
+- [ ] Embedding backfill drain unmeasured after the
+  `gemini-embedding-2` switch (startup limit 100/run).
+- [ ] No wiring test asserting the composed
+  `verifierMode: 'off'` pin; ask/§5 numbers not comparable
+  to the `text-embedding-v4` baseline.
 
 ## Owner decisions before daily use
 

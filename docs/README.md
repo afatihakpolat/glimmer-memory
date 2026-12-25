@@ -18,7 +18,10 @@ remains authoritative in place; this file does not inventory it.
 
 | Document | Owns |
 |---|---|
-| [glimmer-operator.md](glimmer-operator.md) | Operator-facing behaviour and defaults, incl. the Glimmer dashboard (Viewer) section |
+| [glimmer-operator.md](glimmer-operator.md) | Operator-facing behaviour and defaults, incl. the Glimmer dashboard (Viewer) section and Brain pipeline (verifier off by default) |
+| [glimmer-verifier-ablation.md](glimmer-verifier-ablation.md) | Verifier ablation evidence (swarm `sw_5b97bd85`, unit 31): `full` vs `selective` vs `off`, 20 transcripts × 3 modes, preregistered gate FAILED for both candidates, unit 32 Decision appendix |
+| [glimmer-verifier-gates.md](glimmer-verifier-gates.md) | Verifier-ablation final gates (swarm `sw_5b97bd85`, unit 33): build/bundle inventory, §4 rerun under verifier-off + `gemini-embedding-2`, 24 suites, remaining gaps |
+| [decisions/2026/12/decision_glimmer_verifier_off_20261225.md](decisions/2026/12/decision_glimmer_verifier_off_20261225.md) | Durable record of the owner override: verifier off by default, `full`/`selective` retained, embedding default switch, revisit trigger |
 | [glimmer-dashboard-gates.md](glimmer-dashboard-gates.md) | Dashboard final gates evidence (swarm `sw_6d241b95`, units 28–30) and dashboard findings |
 | [glimmer-benchmark-opencode.md](glimmer-benchmark-opencode.md) | Benchmark baseline + hardening rerun appendix |
 | [glimmer-benchmark-baseline.md](glimmer-benchmark-baseline.md) | Byte-identical snapshot of the benchmark report before the hardening rerun |
