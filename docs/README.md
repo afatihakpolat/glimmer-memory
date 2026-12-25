@@ -18,7 +18,8 @@ remains authoritative in place; this file does not inventory it.
 
 | Document | Owns |
 |---|---|
-| [glimmer-operator.md](glimmer-operator.md) | Operator-facing behaviour and defaults for the ask-only slice |
+| [glimmer-operator.md](glimmer-operator.md) | Operator-facing behaviour and defaults, incl. the Glimmer dashboard (Viewer) section |
+| [glimmer-dashboard-gates.md](glimmer-dashboard-gates.md) | Dashboard final gates evidence (swarm `sw_6d241b95`, units 28–30) and dashboard findings |
 | [glimmer-benchmark-opencode.md](glimmer-benchmark-opencode.md) | Benchmark baseline + hardening rerun appendix |
 | [glimmer-benchmark-baseline.md](glimmer-benchmark-baseline.md) | Byte-identical snapshot of the benchmark report before the hardening rerun |
 | [glimmer-live-matrix.md](glimmer-live-matrix.md) | Deep live matrix R1–R8 evidence and defects D1–D7 / gaps G1–G4 |

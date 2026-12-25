@@ -5,8 +5,12 @@ Phase 2 Step A (System-1 decisions endpoint) implemented and
 individually approved on 2026-12-25 (swarm `sw_2224a9ab`, tasks 8–11:
 #12/#13, #17/#18, #25/#26, #29/#31); the OpenCode completion
 continuation implemented and individually approved on 2026-12-25
-(swarm `sw_11e51b9a`, tasks 19–21: #13/#14, #16/#17, #20/#21).
-**No phase is final-integrated-approved** (see `tasks.md` F1). Base:
+(swarm `sw_11e51b9a`, tasks 19–21: #13/#14, #16/#17, #20/#21);
+the Glimmer dashboard (Viewer section + `/api/glimmer` data
+routes) implemented and individually approved on 2026-12-25
+(swarm `sw_6d241b95`, units 28–30: #12, #17 after the R2.1
+repair, #22). **No phase is final-integrated-approved**
+(see `tasks.md` F1). Base:
 branch feature/glimmer-project-memory at
 `862d55d36a6231c0e78bf5361e5359b354ccdf19` (v17.20.1); all work,
 including the continuation, is uncommitted in the working tree.
@@ -41,6 +45,12 @@ Entry points, in order:
    final gates [`../../glimmer-opencode-completion-gates.md`](../../glimmer-opencode-completion-gates.md),
    and the live-verification decision
    [`../../decisions/2026/12/decision_glimmer_opencode_live_verification_20261225.md`](../../decisions/2026/12/decision_glimmer_opencode_live_verification_20261225.md).
+8. Dashboard evidence (`sw_6d241b95`): final gates
+   [`../../glimmer-dashboard-gates.md`](../../glimmer-dashboard-gates.md),
+   dashboard decision
+   [`../../decisions/2026/12/decision_glimmer_dashboard_20261225.md`](../../decisions/2026/12/decision_glimmer_dashboard_20261225.md),
+   and the dashboard section of
+   [`../../glimmer-operator.md`](../../glimmer-operator.md).
 
 Do not copy facts from (2)–(6) into this folder; link to them. Board posts
 `#4`, `#17`, `#18`, `#23`, `#28` in swarm `sw_73b57c85` are the originating
@@ -224,6 +234,71 @@ current-tree recount that supersedes them.
   touched files pass individually (522 pass / 2,154 expects) —
   65 files, 785 pass, 0 fail — with host bookends identical
   pre/post.
+
+## Acceptance criteria (Glimmer dashboard, `sw_6d241b95`, decision #4 / contract #5)
+
+Individually approved per unit (backend #10 → #12, UI #13 →
+R2.1 repair #16 → #17, gates #20 → #22); final integrated
+approval still pending. Local and guarded-live checks only —
+not production evidence. Decisions are recorded in
+[`../../decisions/2026/12/decision_glimmer_dashboard_20261225.md`](../../decisions/2026/12/decision_glimmer_dashboard_20261225.md);
+full evidence in
+[`../../glimmer-dashboard-gates.md`](../../glimmer-dashboard-gates.md).
+
+- A17. Data routes: `GET /api/glimmer/claims` (filters
+  `scopeKind`, `projectId`, `scopeKey`, `trust`, `lifecycle`,
+  `predicate` as case-insensitive substring, `q` over current
+  versions, `limit` default 50 bounds 1–100, `offset`),
+  `GET /api/glimmer/claims/:id` (claim, versions, evidence
+  locators/digests only, relations both ways, dependencies,
+  eligibility), and `GET /api/glimmer/stats` (counts by
+  scope/trust/lifecycle, projects/checkouts, embedding
+  coverage, stale count, decision counters). Invalid
+  enum/limit/offset → `400 invalid_query`; unknown id →
+  `404 not_found`; ordering `updated_at DESC, memory_id ASC`.
+  No claim-`type` filter: type is validated at write time
+  but not persisted (see decision 1).
+- A18. Flag-off safety: all dashboard routes return `503
+  glimmer_disabled` via a pure `isGlimmerEnabled()` peek,
+  creating no runtime, database or directory; the
+  `capabilities.glimmerProjectMemory` health bit is set at
+  boot from the same check and its probing creates nothing.
+  New GETs and dashboard asks reject foreign browser
+  origins (viewer-origin guard precedent).
+- A19. Operator view, not ask visibility: dashboard list,
+  stats and detail match exactly on stored scope fields
+  across all scopes including global, explicitly distinct
+  from fail-closed ask `visibleScopes`; the UI and operator
+  doc label it as an operator view. Dashboard `POST
+  /api/glimmer/ask` accepts `checkout_id` only, resolved
+  solely from the store registry (precedence over `cwd`);
+  unknown `checkout_id` → `400 unknown_checkout`; MCP `cwd`
+  behaviour unchanged.
+- A20. Viewer mode gate: root App probes `/api/health`
+  only; `unknown` mounts neither subtree (no legacy hooks,
+  SSE or settings fetches), `true` renders the Glimmer
+  section (Overview, Claims browser + detail drawer, Ask,
+  Scopes), false/absent/error/timeout renders the legacy
+  Viewer byte-identically. In Glimmer mode any non-Glimmer
+  hash — including an in-app `hashchange` to a legacy hash
+  or unknown `#/glimmer/` subpath — is replaced with
+  `#/glimmer/overview` (R2.1).
+- A21. Store access: a read-only dashboard port in
+  `src/services/glimmer/dashboard/` plus `SqliteBrainStore`
+  read methods; the frozen `BrainStore` interface is
+  untouched and routes contain no raw SQL.
+- A22. Gates: `npm run typecheck` (root + viewer) and
+  `npm run build` exit 0; kept bundles are
+  `worker-service.cjs` and `plugin/ui/viewer-bundle.js`
+  only, unrelated churn restored, `mcp-server.cjs`
+  byte-identical. All 50 Glimmer files run individually
+  pass (366 pass / 0 fail, 2,032 expects); browser suites
+  45 pass / 1 pre-existing `viewer-app-wiring` 1024 px
+  harness artifact (not a dashboard defect); touched 17
+  files 406 pass / 0 fail. Host bookends (plugin, DB trio,
+  ports, no worker, no `GLIMMER_PROJECT_MEMORY` in host
+  settings) identical pre/post; no host deploy/re-sync,
+  no commit in the mission.
 
 ## Explicitly not in Phase 1
 

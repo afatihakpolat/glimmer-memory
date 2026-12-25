@@ -174,6 +174,68 @@ raw transcripts or credentials) and eligibility rows are persisted.
    MCP tool calls). With the flag off it returns `503` with a typed
    `unavailable` body.
 
+## Glimmer dashboard (Viewer)
+
+With the flag on and the worker restarted, the Viewer switches to a
+Glimmer section instead of the legacy Memory pages. Open the Viewer on
+the worker port (the `CLAUDE_MEM_WORKER_PORT` value in
+`~/.claude-mem/settings.json`, commonly `37777`):
+
+```text
+http://127.0.0.1:37777/viewer#/glimmer/overview
+```
+
+The Viewer probes `GET /api/health` first:
+`capabilities.glimmerProjectMemory` is `true` only while the flag was
+on at worker start. Until that probe answers it shows a neutral
+loading state and mounts neither the Glimmer nor the legacy pages;
+with the flag off it renders the legacy Viewer unchanged.
+
+Pages (hash routes under `#/glimmer/`):
+
+| Page | What it shows |
+|---|---|
+| Overview (`#/glimmer/overview`) | Claim totals by scope, trust and lifecycle, embedding coverage, stale (ineligible) count, decision counters, and the 10 most recent claims. |
+| Claims (`#/glimmer/claims`) | Filterable claim list (scope, project, trust, lifecycle, predicate-contains, search text) with a detail drawer showing versions, evidence locators and digests, relations, dependencies and eligibility. |
+| Ask (`#/glimmer/ask`) | Ask a question against a registered checkout chosen from the Scopes registry (required). The browser sends only `checkout_id`; the server resolves the checkout root from its own registry, never from a browser-supplied path. |
+| Scopes (`#/glimmer/scopes`) | Claim counts per scope kind and the registered projects/checkouts (root, branch, head, dirty revision). |
+
+### Operator view, not ask visibility
+
+The dashboard is a **local operator view**: list, stats and detail
+queries match exactly on the stored scope (`scopeKind` / `projectId` /
+`scopeKey`), trust, lifecycle, predicate and search text across all
+scopes, including global claims. This is deliberately different from
+ask visibility, which is fail-closed per resolved checkout
+(`visibleScopes`). A claim visible on the dashboard is not necessarily
+visible to an `ask_project` call from another checkout. The dashboard
+routes are loopback/viewer-origin guarded and are only for the
+single-user local worker; do not expose the worker port remotely
+expecting ask-style scope isolation. The dashboard exposes claim
+statements, evidence locators and digests only — never raw
+transcripts.
+
+### Counters
+
+- `GET /api/glimmer/stats` returns claim counts by scope/trust/
+  lifecycle, the project/checkout registry, embedding coverage and
+  stale count, and the decision counters (or `null` when the decision
+  head is not the fallback composition).
+- `GET /api/health` carries `capabilities.glimmerProjectMemory` and,
+  once the Glimmer runtime has been created, a `glimmer.decision`
+  counters section. The capability bit itself never creates the
+  Glimmer database or data directory.
+- With the flag off, the dashboard routes return `503`
+  `{"error": "glimmer_disabled"}` and nothing is created.
+
+### Dashboard rollback
+
+Unsetting `GLIMMER_PROJECT_MEMORY` and restarting the worker hides
+the Glimmer section entirely: the Viewer returns to the legacy pages
+and the dashboard routes return `503`. Legacy data, settings and
+tools are unchanged. Removing the Glimmer database itself is the
+full rollback in the next section.
+
 ## Rollback
 
 Rollback is flag-off plus removal of the separate Glimmer database:

@@ -11,11 +11,15 @@ also **done and individually approved** (#13/#14, #16/#17, #20/#21).
 The pre-daily hardening mission (swarm `sw_1ed6cd0e`, units 22–27:
 benchmark baseline, defect fixes A/B, deep live matrix, findings
 fixes, final gates + rerun) is also **done and individually
-approved** (#20, #25, #30, #38, #52, #63). There are **no open
-implementation tasks** in any of the four swarms. The remaining
-work is the coordinator-requested final integrated review, the
-fork-only commit decision, and deferred phases/findings. Do not
-reopen completed tasks except on a new verifier finding.
+approved** (#20, #25, #30, #38, #52, #63). The Glimmer dashboard
+mission (swarm `sw_6d241b95`, units 28–30: backend data routes,
+Viewer Glimmer section, final gates) is also **done and
+individually approved** (#12, #17 after the R2.1 repair, #22).
+There are **no open implementation tasks** in any of the five
+swarms. The remaining work is the coordinator-requested final
+integrated review, the fork-only commit decision for the
+dashboard work, and deferred phases/findings. Do not reopen
+completed tasks except on a new verifier finding.
 
 ## Open — next acceptance gate
 
@@ -35,9 +39,15 @@ reopen completed tasks except on a new verifier finding.
   (522 pass / 2,154 expects) = 72 files, 864 pass / 0 fail,
   typecheck (root + viewer) and build exit 0
   (`../../glimmer-hardening-gates.md`; approved #63), with the
-  F1 real-session reproof PASS. What remains is the verifier's
-  integrated review of Phase 1 + Phase 2 Step A + the continuation
-  + hardening together. Do not mark any phase finally approved
+  F1 real-session reproof PASS. The dashboard recount is the
+  gates in `sw_6d241b95`: 50 Glimmer files (366 pass / 2,032
+  expects) + 17 touched files (406 pass) + browser suites
+  (45 pass / 1 pre-existing harness artifact) = 817 pass / 1
+  fail, typecheck and build exit 0
+  (`../../glimmer-dashboard-gates.md`; approved #22). What
+  remains is the verifier's integrated review of Phase 1 +
+  Phase 2 Step A + the continuation + hardening + the
+  dashboard together. Do not mark any phase finally approved
   until that review happens. Background: the flake fixes were
   `@freshness-ask` #61 (approved #63) and `@sqlite-store` #62
   (total-order `getClaimCurrent`, approved #65, swarm
@@ -109,16 +119,38 @@ reopen completed tasks except on a new verifier finding.
   (5/9 → 5/13); F1 claim dropping the "why". Each needs its own
   reviewed fix unit; do not treat the individual approvals above
   as fixing these.
-- [ ] **T10. Commit the uncommitted tree.** All Phase 1, Phase 2
-  Step A, tasks 12–16, continuation and hardening (units 22–27)
-  work is still uncommitted on `feature/glimmer-project-memory`
-  (HEAD `7fe4c55d7`, verified at the hardening gates and by the
-  docs pass). Commit only to OUR fork
+- [ ] **T10. Commit the dashboard tree.** Work through the
+  pre-daily hardening is committed (HEAD `7d37d4776`); the
+  dashboard work (`sw_6d241b95`, units 28–30) is still
+  uncommitted on `feature/glimmer-project-memory`, verified
+  at the dashboard gates (`../../glimmer-dashboard-gates.md`).
+  Commit only to OUR fork
   (`afatihakpolat/glimmer-memory`); never push upstream or open
   a PR. The `runtime-visibility` MCP spot suite named in the
   gates task was not found in the tree (re-searched at the
   hardening gates, still absent) and its Phase-1 coverage is not
   re-proven — re-locate or drop the name before citing it again.
+- [ ] **T11. Persist claim `type` (dashboard follow-up).** The
+  dashboard filters on `predicate` because claim type is
+  validated at write time but never persisted (decision:
+  `../../decisions/2026/12/decision_glimmer_dashboard_20261225.md`
+  decision 1). Persisting `claim_type` would need schema v5
+  (`memories` + `memory_versions`), `Claim` /
+  `CreateClaimInput` changes in the frozen `contracts.ts`,
+  create/revise/supersede threading, and backfill of existing
+  rows as unknown/null. Needs its own acceptance criteria
+  before implementation; the predicate filter stays until then.
+- [ ] **Dashboard findings (gates §8, no `src/` scope in
+  unit 30):** pre-existing `viewer-app-wiring` 1024 px
+  harness artifact (`innerWidth` 1002 under the
+  Playwright-Chromium binary; legacy-only test, not a
+  dashboard defect); served ask used the deterministic
+  `synthesis_fallback` (retrieval and citations worked);
+  `GlimmerRoutes` / `GlimmerApp` identifiers do not survive
+  minification, so bundle checks must use functional strings;
+  `/api/health` `glimmer` counters are lazy (appear after
+  first runtime use; the capability bit is present from
+  boot). None blocks the dashboard.
 
 ## Done (evidence links — do not re-do)
 
@@ -177,4 +209,24 @@ reopen completed tasks except on a new verifier finding.
   (`../../glimmer-daily-enable-runbook.md`). Sequencing and
   benchmark pins recorded in
   `../../decisions/2026/12/decision_glimmer_predaily_hardening_20261225.md`.
+  Final integrated approval still pending F1 above.
+- Glimmer dashboard, swarm `sw_6d241b95` (units 28–30, all
+  individually approved): backend data routes — dashboard
+  read port + `SqliteBrainStore` read methods, new
+  `GlimmerRoutes.ts`, health capability bit, `checkout_id`
+  ask resolution (unit 28, approved #12 — store 14 pass +
+  routes 10 pass, 268 expects); Viewer Glimmer section —
+  capability-gated `App` split, `legacy-viewer.tsx`
+  byte-identical, Overview / Claims + detail drawer / Ask /
+  Scopes (unit 29, approved #17 after verifier R2.1 on the
+  in-app `hashchange` redirect, repaired #16 — 7 browser
+  tests, 42 expects); final gates (unit 30, approved #22 —
+  50 Glimmer files 366 pass, touched 17 files 406 pass,
+  browser 45 pass / 1 pre-existing artifact, combined
+  817 pass / 1 fail, 3,704 expects; kept bundles
+  `worker-service.cjs` + `viewer-bundle.js`, `mcp-server.cjs`
+  byte-identical, host bookends identical). Evidence:
+  `../../glimmer-dashboard-gates.md`; decision:
+  `../../decisions/2026/12/decision_glimmer_dashboard_20261225.md`;
+  operator section in `../../glimmer-operator.md`.
   Final integrated approval still pending F1 above.

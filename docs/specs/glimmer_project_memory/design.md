@@ -1,11 +1,14 @@
 # Glimmer project memory — design
 
 Status: as implemented and individually verified on 2026-12-25
-(Phase 1, Phase 2 Step A, and the OpenCode completion continuation
-`sw_11e51b9a` — tasks 19–21 individually approved; none
-final-integrated-approved). The continuation changed the ask
-freshness gate (flush barrier, below) and excluded ask traffic
-from claim evidence; see `implementation-notes.md`.
+(Phase 1, Phase 2 Step A, the OpenCode completion continuation
+`sw_11e51b9a` — tasks 19–21 individually approved — and the
+Glimmer dashboard `sw_6d241b95` — units 28–30 individually
+approved; none final-integrated-approved). The continuation
+changed the ask freshness gate (flush barrier, below) and
+excluded ask traffic from claim evidence; the dashboard adds
+a read-only store port, `GlimmerRoutes`, and a capability-gated
+Viewer branch (below); see `implementation-notes.md`.
 Requirements: `requirements.md`. Verification chronology:
 `implementation-notes.md`. Operator-facing behaviour:
 `../../glimmer-operator.md`. Phase 2 Step A decisions:
@@ -230,6 +233,82 @@ comparable under the same table version.
   agreement is computable only at n=1–4 and fallback viability is
   limited by 8104 reliability, not by the wrapper.
 
+## Glimmer dashboard (swarm `sw_6d241b95`)
+
+Decisions: `../../decisions/2026/12/decision_glimmer_dashboard_20261225.md`
+(board decision #4, contract #5). The dashboard is a read
+surface over the existing store, not a new write path.
+
+- **Store port.** `src/services/glimmer/dashboard/`
+  (`types.ts`, `index.ts`) defines the dashboard shapes;
+  `SqliteBrainStore` implements `listClaimsPage(filters,
+  limit, offset) -> {claims, total}`, `getClaimDetail(id) ->
+  detail | null`, `getStats(model?)`, `listScopes()`, and
+  `getCheckout(id)`. The frozen `BrainStore` interface in
+  `contracts.ts` is untouched and routes contain no raw SQL.
+  List semantics are operator exact-match on the stored
+  header (`scope_kind`, `project_id`, `scope_key`, trust,
+  lifecycle, `predicate` case-insensitive substring), not
+  `visibleScopes`; ordering is `updated_at DESC, memory_id
+  ASC`. `q` uses FTS5 `memories_fts` intersected with the
+  other filters, current versions only. `by_*` maps in
+  stats are zero-filled; stale is the latest eligibility
+  row per current version being ineligible.
+- **Routes.** New `src/services/worker/http/routes/GlimmerRoutes.ts`,
+  registered in `worker-service.ts` beside `SearchRoutes`:
+  `GET /api/glimmer/claims`, `GET /api/glimmer/claims/:id`,
+  `GET /api/glimmer/stats`. Validation is against the
+  `contracts.ts` enum lists (`SCOPE_KINDS`, `TRUST_TIERS`,
+  `LIFECYCLE_STATES`): invalid enum/limit/offset →
+  `400 invalid_query`, unknown id → `404 not_found`. Every
+  handler peeks `isGlimmerEnabled()` first — flag-off is
+  `503 glimmer_disabled` with no runtime/DB/directory
+  creation — and applies the viewer-origin guard
+  (`isForeignBrowserRead` / `isOwnViewerOrigin`). The
+  existing `POST /api/glimmer/ask` in `SearchRoutes.ts`
+  gains `checkout_id`: resolved only from the store
+  registry (`getCheckout`), precedence over `cwd`, unknown →
+  `400 unknown_checkout`; the `cwd` path for MCP is kept.
+  Health: `capabilities.glimmerProjectMemory` is an
+  optional `ServerOptions` field set once at boot in
+  `worker-service.ts` from `isGlimmerEnabled(process.env)`;
+  the handler is `src/services/server/Server.ts` (the
+  brief's `src/services/worker/http/Server.ts` does not
+  exist).
+- **Viewer.** `App.tsx` now only probes `/api/health` via
+  `hooks/useGlimmerCapability.ts` (`true` → Glimmer,
+  false/absent/error/2 s timeout → legacy, initial
+  `unknown` → neutral skeleton mounting neither subtree).
+  The former `App` body was extracted byte-identical into
+  `components/legacy-viewer.tsx` (`LegacyViewer`), so legacy
+  hooks run only in legacy mode. `glimmer/GlimmerApp.tsx`
+  owns hash routes `#/glimmer/overview|claims|ask|scopes`
+  and its own tabs; a single `syncFromHash`, run on mount
+  and on every `hashchange`, replaces any unparseable hash
+  (legacy hash or unknown subpath) with
+  `#/glimmer/overview` (verifier finding R2.1). Pages:
+  Overview (stats cards + 10 recent claims), ClaimsBrowser
+  (scope/project/trust/lifecycle/`Predicate contains`/`q`
+  filters, pagination, row → ClaimDetail drawer with
+  versions, evidence locator + truncated digest, relations,
+  dependencies, eligibility), AskPanel (required checkout
+  select from the stats registry, mode select, optional
+  max tokens; sends `checkout_id`, never `cwd`), ScopesView
+  (per-scope counts + projects/checkouts table). Labels are
+  local `Record`s in `glimmer/labels.ts` copied from
+  `contracts.ts` values with a sync-risk comment: the
+  viewer bundle cannot import server contracts.
+- **Adaptations forced by actual store fields** (flagged in
+  `dashboard/types.ts`, not drift): `value` is the stored
+  object column as-is; eligibility `reason_code` is the
+  free-text reason verbatim (no enum in the store);
+  `stats.decisions` is `null` at store level and is filled
+  from runtime counters at the route; `has_embedding` is
+  model-scoped when a model is supplied, and detail accepts
+  any stored model (the port carries no model for detail);
+  evidence `digest`/`actor` and dependency `fingerprint`
+  are nullable in the UI render.
+
 ## Known deviations from the #18 sketch (accepted, not drift)
 
 Recorded in the owning handoffs and re-verified; do not “fix” them
@@ -269,12 +348,12 @@ silently — they follow from the frozen contract:
 - No cloud calls except guarded `127.0.0.1:4000` / `:8104` live smoke
   tests. Tests use isolated HOME + `CLAUDE_MEM_DATA_DIR` temp dirs; the
   host `~/.claude-mem` is never written.
-- Phase 1, Phase 2 Step A, tasks 12–16 and continuation work is
-  uncommitted on branch feature/glimmer-project-memory. Kept
-  bundles (continuation gates, `../../glimmer-opencode-completion-gates.md`
+- Work through the pre-daily hardening is committed on branch
+  `feature/glimmer-project-memory` (HEAD `7d37d4776`); the
+  dashboard work (`sw_6d241b95`) is uncommitted on top of it.
+  Dashboard kept bundles (`../../glimmer-dashboard-gates.md`
   §2.1): `plugin/scripts/worker-service.cjs(.map)` and
-  `mcp-server.cjs(.map)` only; `server-service`, `transcript-watcher`
-  and `worker-dependencies` bundles were restored as unrelated churn
-  (the `transcript-watcher` restore was a recorded judgement call:
-  transitive markers but a non-delivery entry point — see
-  `implementation-notes.md`).
+  `plugin/ui/viewer-bundle.js` only; `server-service`,
+  `transcript-watcher` and `worker-dependencies` bundles were
+  restored as unrelated churn and `mcp-server.cjs` was
+  byte-identical.

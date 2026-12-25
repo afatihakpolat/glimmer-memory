@@ -285,6 +285,71 @@ deploy. Board posts below are in `sw_1ed6cd0e`.
   carried in its §7 (benchmark renderer narrative, `ask-live`
   timeout fragility, ask/brain regressions, F1 "why" dropped).
 
+## Chronology — Glimmer dashboard (2026-12-25, swarm `sw_6d241b95`)
+
+Same isolated environment as the earlier swarms (absolute Bun
+1.5.0 under the temp phase0 home, `HOME`/`USERPROFILE`
+pointed there, `BUN_INSTALL` unset), unless a limitation is
+stated. Local and guarded-live checks only — not production
+evidence. Board posts below are in `sw_6d241b95`.
+
+- **#3/#4/#5 Planning, decision, contract.** Advisor #3
+  verified the checkout and objected to three unpinned
+  points: a literal claim-`type` filter would fabricate
+  data (type is validated at write time but never
+  persisted); operator-wide listing vs fail-closed ask
+  visibility, with no `cwd` in the dashboard; and
+  unconditional legacy hooks/SSE in `App.tsx`. Coordinator
+  #4 locked predicate-not-type, local operator view with
+  viewer-origin guard and `checkout_id`-only ask, and a
+  capability-gated top-level Viewer branch; #5 froze the
+  contract (routes, query params, error shapes, ordering,
+  store port). Decision record:
+  `../../decisions/2026/12/decision_glimmer_dashboard_20261225.md`.
+- **#9/#10/#12 Unit 28, backend.** Checkpoint first: the
+  dashboard port (`src/services/glimmer/dashboard/`) plus
+  `SqliteBrainStore` `listClaimsPage` / `getClaimDetail` /
+  `getStats` / `listScopes` / `getCheckout`, proven by
+  seeded store tests (14 pass, 198 expects) before routes.
+  Then `GlimmerRoutes.ts`, health capability wiring, and
+  `checkout_id` ask resolution. Approved #12 (24 dashboard
+  tests, 268 expects; verifier probed flag-off no-creation,
+  invalid/unknown shapes, foreign-origin 403, FTS current
+  versions only, detail relations both ways).
+- **#13/#15/#16/#17 Unit 29, Viewer UI.** Approved #17
+  after verifier changes **R2.1**: the legacy-hash redirect
+  only ran on route change, so an in-app `hashchange` to
+  `#/sessions` (or unknown `#/glimmer/bogus`) left the
+  legacy URL in place. Repaired #16 by resolving every hash
+  in one `syncFromHash` on mount and on `hashchange`;
+  regression test added (7 browser tests, 42 expects,
+  verifier re-ran). Legacy extraction independently
+  confirmed byte-identical modulo imports/header/export
+  rename; mode gate, `checkout_id`-only ask, and drawer
+  focus/Escape verified. Screenshots inspected by the
+  worker predated the final `ClaimDetail.tsx` edit by ~23 s
+  (stale for one empty-state wording; code verified by the
+  verifier's live run instead).
+- **#20/#22 Unit 30, final gates.** Approved #22. Typecheck
+  (root + viewer) and `npm run build` exit 0; kept bundles
+  `worker-service.cjs` (464C8971…) and
+  `plugin/ui/viewer-bundle.js` (C4C0C5B4…), unrelated churn
+  restored, `mcp-server.cjs` byte-identical (7718EAA3…).
+  Served smoke on isolated port 37879: health capability
+  true, stats/claims matched the 3-claim seed, served
+  bundle hash = disk, ask via `checkout_id` returned
+  `partial`/`synthesis_fallback` with 3 sources, unknown
+  checkout 400, flag-off 503 with no DB created. Totals:
+  50 Glimmer files 366 pass / 0 fail (2,032 expects), 17
+  touched files 406 pass / 0 fail (1,419 expects), browser
+  7 files 45 pass / 1 fail (253 expects) — combined 74
+  file-runs, 817 pass / 1 fail, 3,704 expects. The sole
+  failure is the pre-existing `viewer-app-wiring` 1024 px
+  harness artifact (`innerWidth` 1002), not a dashboard
+  defect. Host bookends identical pre/post. Evidence:
+  `../../glimmer-dashboard-gates.md`. No `src/` edits, no
+  commits, no host deploy/re-sync in this unit.
+
 ## Deviations from plan (all disclosed in handoffs)
 
 - Supersede is a follow-up commit, not same-transaction (store
@@ -333,6 +398,19 @@ deploy. Board posts below are in `sw_1ed6cd0e`.
   restored to HEAD — a recorded judgement call in
   `../../glimmer-opencode-completion-gates.md` §2.1, not a
   marker-only rule.
+- Dashboard: the brief's health-handler path
+  `src/services/worker/http/Server.ts` does not exist; the
+  capability field landed in `src/services/server/Server.ts`
+  (`ServerOptions` + `/api/health` capabilities only).
+- Dashboard: `value` is the stored object column as-is;
+  eligibility `reason_code` is the free-text reason verbatim
+  (no enum in the store); `stats.decisions` is `null` at
+  store level and is filled from runtime counters at the
+  route; `has_embedding` is model-scoped when a model is
+  supplied (detail accepts any stored model). Viewer labels
+  are local `Record`s copied from `contracts.ts` values
+  with a sync-risk comment, because the viewer bundle
+  cannot import server contracts.
 
 ## Reproducing the gate evidence
 
@@ -383,3 +461,15 @@ npm run build       # exit 0; keep worker-service/mcp-server only
 ```
 
 Full per-file evidence is in `../../glimmer-opencode-completion-gates.md`.
+
+Dashboard gate commands (same isolated environment):
+
+```sh
+bun test tests/glimmer/dashboard-api-store.test.ts   # 14 pass
+bun test tests/glimmer/dashboard-api-routes.test.ts  # 10 pass
+CLAUDE_MEM_BROWSER_TESTS=1 bun test tests/ui/viewer/glimmer.browser.test.ts  # 7 pass
+npm run typecheck   # root + viewer, exit 0
+npm run build       # exit 0; keep worker-service.cjs + viewer-bundle.js only
+```
+
+Full per-file evidence is in `../../glimmer-dashboard-gates.md`.
