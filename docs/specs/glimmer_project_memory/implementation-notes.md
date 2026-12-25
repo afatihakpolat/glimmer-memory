@@ -217,6 +217,74 @@ smoke, no host re-sync). Board posts below are in `sw_11e51b9a`.
   `../../glimmer-opencode-completion-gates.md`. Verifier re-ran
   spot suites and `section1-live-real` independently.
 
+## Chronology — Pre-daily hardening (2026-12-25, swarm `sw_1ed6cd0e`)
+
+Sequencing and benchmark pins were adopted from advisor #3 in
+coordinator decision #5 (durable record:
+`../../decisions/2026/12/decision_glimmer_predaily_hardening_20261225.md`).
+Isolated environment as before (phase0-home, absolute Bun 1.5.0,
+`BUN_INSTALL` unset); live work used the isolation matrix from the
+continuation. No host sync, no shared `:4000`/`:8104` kills, no
+deploy. Board posts below are in `sw_1ed6cd0e`.
+
+- **#13/#20 Unit 22, benchmark baseline.** Approved #20 after
+  verifier changes **R1.1** (superseded-claim scoring never fired
+  for auto/current questions — extracted `scoreAskAnswer`, §3
+  rows proven unchanged) and **R1.2** (§0 `freshness: fresh`
+  contradicted the raw `possibly_stale` head — regenerated §0).
+  Evidence: `../../glimmer-benchmark-opencode.md` (N=115 shadow,
+  decisions 65.2% / generative 78.3%, agreement 56.5%; ask
+  13/14; brain precision 5/9). Baseline snapshot preserved as
+  `../../glimmer-benchmark-baseline.md` before the rerun.
+- **#23/#25 Unit 23, T8 + T7.** Approved #25. `DependencyStore`
+  folded into `contracts.ts` (`BrainStore extends
+  DependencyStore`); `store/types.ts` re-export-only.
+  Fingerprint-change invalidation for checkout-scoped claims via
+  one idempotent `freshness-invalidate` commit (evidence digest
+  only, no file contents); identical-fingerprint rebase stays
+  active. Checkout scope is the persisted discriminator because
+  `ClaimVersion` does not persist claim type — a documented
+  superset (writer-local checkout kinds also qualify).
+- **#28/#30 Unit 24, synthesis retry + embeddings backfill.**
+  Approved #30. Synthesis retries exactly once on parse/schema
+  failure only (content-free reason category; unavailable and
+  semantic failures never retry). Leased, idempotent backfill
+  for committed claims only, with a V4 `index_jobs` migration
+  (lease/attempts/`job_key`, `done`→`completed`,
+  `failed`→`dead`).
+- **#36/#38 Unit 25, deep live matrix.** Approved #38 (report
+  only; no `src/` edits). R2/R3/R7b/R7d pass; R5 pass-with-gap
+  (T7 live path unproven, no impl claim seeded); defects D1–D7
+  and gaps G1–G4 carried forward (combined-prompt drop, CodeMode
+  pollution, worktree scope leak, decisions-down fallback,
+  zvec `found=[]`, instruction claims, dive term filter).
+  Evidence: `../../glimmer-live-matrix.md`.
+- **#44/#51 Unit 26, findings fixes.** Approved #51 after
+  verifier changes **R6.1** (quoted-assistant trust cap missed
+  the assistant-actor brain-08 shape) and **R6.2**
+  (`isInstructionClaim` over-broad — legitimate
+  `open_source_project`/`search_index`/`run_tests` claims were
+  dropped). D1 became sentence-level ask-instruction filtering
+  (superseding the wholesale prompt drop noted above); D3 scopes
+  non-primary-checkout intent to the checkout; D5 fixed the zvec
+  extractor (`#N path:line-line` headers) so R8 passes live.
+  Instruction table v2 (PROCESS vs INVESTIGATE) was kept on a
+  subset with no INVESTIGATE-expected events — full-rerun
+  evidence came in unit 27.
+- **#61/#63 Unit 27, final gates + rerun.** Approved #63.
+  Typecheck and build exit 0; kept bundles `worker-service` +
+  `mcp-server` only. F1 real-session reproof PASS (combined
+  prompt, ask `answered` citing claim `918e75d8…`). Benchmark
+  rerun: agreement 65→80, decisions accuracy 75→85,
+  INVESTIGATE recall 3/27→16/27; ask 13/14→12/14 with latency
+  worse; brain precision 5/9→5/13, brain-02 supersession still
+  NO; zvec production served. 48 Glimmer files (342 pass) + 24
+  touched files (522 pass) = 72 files, 864 pass / 0 fail.
+  Host bookends identical; nothing deployed. Evidence:
+  `../../glimmer-hardening-gates.md`. Unfixed findings are
+  carried in its §7 (benchmark renderer narrative, `ask-live`
+  timeout fragility, ask/brain regressions, F1 "why" dropped).
+
 ## Deviations from plan (all disclosed in handoffs)
 
 - Supersede is a follow-up commit, not same-transaction (store
@@ -255,7 +323,10 @@ smoke, no host re-sync). Board posts below are in `sw_11e51b9a`.
   Ask-instruction user prompts are dropped by the brain loop
   (`ask_self_reference`), so an ask phrased as a question cannot
   become a claim; genuine declarative decision statements are
-  unaffected (mixed-batch test).
+  unaffected (mixed-batch test). Hardening unit 26 (D1) replaced
+  the wholesale drop with sentence-level ask-instruction
+  filtering: a declarative remainder is processed, and only a
+  prompt with no remainder is dropped.
 - Continuation: the gates build rebuilt `transcript-watcher.cjs`
   with transitive Glimmer markers but it is a non-delivery entry
   point, so its refreshed hash was discarded and the bundle

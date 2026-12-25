@@ -8,10 +8,14 @@ Phase 2 Step A tasks are **done and individually approved** in swarm
 The OpenCode completion continuation (swarm `sw_11e51b9a`, tasks
 19–21: live smoke, live section-1 with F1/F2 fixes, final gates) is
 also **done and individually approved** (#13/#14, #16/#17, #20/#21).
-There are **no open implementation tasks** in any of the three
-swarms. The remaining work is the coordinator-requested final
-integrated review and deferred phases. Do not reopen completed
-tasks except on a new verifier finding.
+The pre-daily hardening mission (swarm `sw_1ed6cd0e`, units 22–27:
+benchmark baseline, defect fixes A/B, deep live matrix, findings
+fixes, final gates + rerun) is also **done and individually
+approved** (#20, #25, #30, #38, #52, #63). There are **no open
+implementation tasks** in any of the four swarms. The remaining
+work is the coordinator-requested final integrated review, the
+fork-only commit decision, and deferred phases/findings. Do not
+reopen completed tasks except on a new verifier finding.
 
 ## Open — next acceptance gate
 
@@ -26,11 +30,17 @@ tasks except on a new verifier finding.
   touched files (522 pass / 2,154 expects) = 65 files, 785 pass /
   0 fail, typecheck (root + viewer) and build exit 0
   (`../../glimmer-opencode-completion-gates.md`; approved #20/#21).
-  What remains is the verifier's integrated review of Phase 1 +
-  Phase 2 Step A + the continuation together. Do not mark any phase
-  finally approved until that review happens. Background: the flake
-  fixes were `@freshness-ask` #61 (approved #63) and `@sqlite-store`
-  #62 (total-order `getClaimCurrent`, approved #65, swarm
+  The current-tree recount is the hardening gate in `sw_1ed6cd0e`:
+  48 Glimmer files (342 pass / 1,764 expects) + 24 touched files
+  (522 pass / 2,154 expects) = 72 files, 864 pass / 0 fail,
+  typecheck (root + viewer) and build exit 0
+  (`../../glimmer-hardening-gates.md`; approved #63), with the
+  F1 real-session reproof PASS. What remains is the verifier's
+  integrated review of Phase 1 + Phase 2 Step A + the continuation
+  + hardening together. Do not mark any phase finally approved
+  until that review happens. Background: the flake fixes were
+  `@freshness-ask` #61 (approved #63) and `@sqlite-store` #62
+  (total-order `getClaimCurrent`, approved #65, swarm
   `sw_73b57c85`).
 
 ## Deferred / known limitations (not Phase 1 blockers)
@@ -71,34 +81,44 @@ tasks except on a new verifier finding.
   `ask_project` requires the Bun worker (else typed `unavailable`);
   dependency registrations do not survive a worker restart;
   `PollWatcher` watches the first resolved checkout only.
-- [ ] **T7. Stale checkout implementation claim post-merge.**
-  Driver-output ingest after a merge did not supersede the
-  pre-merge checkout implementation claim (re-observed in the
-  continuation gates rerun); asks stay correct via the live dive
-  and flag the conflict in `limitations`, but the claim itself
-  stays active. Needs a supersede-on-merge follow-up, not an
-  ask-side workaround. Evidence: `../../glimmer-live-section1.md`
-  §5, `../../glimmer-opencode-completion-gates.md` §6.
-- [ ] **T8. `DependencyStore` fold-in into `contracts`.** The kept
-  `worker-service.cjs` still bundles it as a separate store module;
-  fold-in is pending (gates §6). Until then the frozen-contract
-  boundary in `design.md` does not cover dependency persistence.
-- [ ] **T9. Embeddings backfill + zvec served-shape evidence.**
-  Claims committed while the embeddings endpoint is down are not
-  backfilled; the zvec successful-search response shape is still
-  unobserved live (`zvec_unavailable` skip inside a passing
-  `zvec-live` file, daemon up but no successful search on the temp
-  workspace). History synthesis also occasionally returns
-  `synthesis_fallback` / `partial` while still citing the chain.
-  Evidence: `../../glimmer-opencode-completion-gates.md` §3, §6.
+- [x] **T7. Stale checkout implementation claim post-merge — done
+  in hardening unit 23** (approved #25): fingerprint-change
+  invalidation for checkout-scoped claims (idempotent
+  `freshness-invalidate` commit; unchanged-fingerprint rebase is
+  the negative control). Residual live proof still open: the live
+  matrix R5 seeded no impl claim, so the live path is unproven
+  (`../../glimmer-hardening-gates.md` §7.6; runbook §7).
+- [x] **T8. `DependencyStore` fold-in into `contracts` — done in
+  hardening unit 23** (approved #25): dependency types and
+  `registerDependency`/`listDependencies` moved into `BrainStore`;
+  `store/types.ts` is re-export-only; the `Partial<>` sniff in
+  `FreshnessService` was removed.
+- [x] **T9. Embeddings backfill + zvec served-shape evidence —
+  done in hardening units 24/26/27** (approved #30, #52, #63):
+  leased, idempotent embeddings backfill for committed claims;
+  synthesis repair-retry-once; zvec production path serves
+  (`found=[20]`, `servedBy: zvec`) after the D5 extractor fix.
+  Residual: brain-02 supersession still NO and ask/brain rerun
+  regressions remain open findings (`../../glimmer-hardening-gates.md`
+  §7.3–§7.5).
+- [ ] **Hardening findings (gates §7, no `src/` scope in unit 27):**
+  stale benchmark §0/§6/§8 renderer narrative (`found=[]` vs raw
+  `found=[20]`); `ask-live` 5 s bun timeout vs 30 s endpoint
+  timeout; ask correctness/latency regression with
+  `embedding_unavailable` rows; brain precision worsening
+  (5/9 → 5/13); F1 claim dropping the "why". Each needs its own
+  reviewed fix unit; do not treat the individual approvals above
+  as fixing these.
 - [ ] **T10. Commit the uncommitted tree.** All Phase 1, Phase 2
-  Step A, tasks 12–16 and continuation work is uncommitted on
-  `feature/glimmer-project-memory` (HEAD `27351356b`). Commit
-  only to OUR fork (`afatihakpolat/glimmer-memory`); never push
-  upstream or open a PR. The `runtime-visibility` MCP spot suite
-  named in the gates task was not found in the tree and its
-  Phase-1 coverage is not re-proven — re-locate or drop the name
-  before citing it again.
+  Step A, tasks 12–16, continuation and hardening (units 22–27)
+  work is still uncommitted on `feature/glimmer-project-memory`
+  (HEAD `7fe4c55d7`, verified at the hardening gates and by the
+  docs pass). Commit only to OUR fork
+  (`afatihakpolat/glimmer-memory`); never push upstream or open
+  a PR. The `runtime-visibility` MCP spot suite named in the
+  gates task was not found in the tree (re-searched at the
+  hardening gates, still absent) and its Phase-1 coverage is not
+  re-proven — re-locate or drop the name before citing it again.
 
 ## Done (evidence links — do not re-do)
 
@@ -141,4 +161,20 @@ tasks except on a new verifier finding.
   `../../glimmer-opencode-completion-gates.md`, 65 files / 785 pass
   / 0 fail). Live-verification isolation matrix recorded in
   `../../decisions/2026/12/decision_glimmer_opencode_live_verification_20261225.md`.
+  Final integrated approval still pending F1 above.
+- Pre-daily hardening, swarm `sw_1ed6cd0e` (units 22–27, all
+  individually approved): benchmark baseline N=115 + rerun
+  (unit 22, approved #20 after R1.1/R1.2; evidence:
+  `../../glimmer-benchmark-opencode.md` and snapshot
+  `../../glimmer-benchmark-baseline.md`); T8 fold-in + T7
+  invalidation (unit 23, #25); synthesis repair-retry + leased
+  embeddings backfill (unit 24, #30); deep live matrix R1–R8
+  (unit 25, #38; evidence: `../../glimmer-live-matrix.md`);
+  findings fixes D1–D7 + benchmark proposals (unit 26, #52 after
+  R6.1/R6.2 repairs); final gates + rerun (unit 27, #63; evidence:
+  `../../glimmer-hardening-gates.md`, 72 files / 864 pass,
+  F1 reproof PASS). Daily-enable runbook written, **not executed**
+  (`../../glimmer-daily-enable-runbook.md`). Sequencing and
+  benchmark pins recorded in
+  `../../decisions/2026/12/decision_glimmer_predaily_hardening_20261225.md`.
   Final integrated approval still pending F1 above.
