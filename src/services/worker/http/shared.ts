@@ -40,6 +40,13 @@ import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
 import { isExpiredObserverEvent } from '../../../shared/observer-work-policy.js';
 import { normalizeSessionObserverConfigDir, observerUsesSessionAccount } from '../../../shared/observer-account.js';
 import { sanitizeGitHeadFields } from '../../../utils/git-head.js';
+import {
+  captureObservationEvent,
+  captureSessionEndEvent,
+  captureSummarizeEvent,
+  captureUserPromptEvent,
+  type CaptureIngestDeps,
+} from '../../glimmer/capture/index.js';
 
 export interface IngestContext {
   sessionManager: SessionManager;
@@ -91,6 +98,33 @@ export function requireIngestContext(): IngestContext {
     throw new Error('ingest helpers used before setIngestContext() — wiring bug');
   }
   return ctx;
+}
+
+/**
+ * Glimmer composition seam (task 7): when the flag is on, ensure the
+ * composition-root runtime exists — creating it binds the BrainLoop into
+ * the process-wide capture accumulator and enrols the runtime store as
+ * the module-level resolution default. The runtime module is imported
+ * dynamically so the flag-off path — and Node-launched consumers of this
+ * module — never load the Bun-only BrainStore. No `store` is passed
+ * explicitly: resolution must honour an enrolment installed first
+ * (capture/project-resolution.ts module default), which is the runtime
+ * store in production. Flag off, or a runtime that fails to build,
+ * returns null and the capture functions report handled:false, leaving
+ * the legacy path byte-identical.
+ */
+async function glimmerCaptureDeps(): Promise<CaptureIngestDeps | null> {
+  if (process.env.GLIMMER_PROJECT_MEMORY?.trim().toLowerCase() !== '1'
+    && process.env.GLIMMER_PROJECT_MEMORY?.trim().toLowerCase() !== 'true') {
+    return null;
+  }
+  try {
+    const { getGlimmerRuntime } = await import('../../glimmer/index.js');
+    const runtime = getGlimmerRuntime();
+    return runtime ? { accumulator: runtime.accumulator } : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -174,6 +208,22 @@ export interface ObservationPayload {
 }
 
 export async function ingestObservation(payload: ObservationPayload, handoff: IngestHandoff = {}): Promise<IngestResult> {
+  // Glimmer (W2): route into the RAM capture accumulator BEFORE any legacy
+  // persistence and suppress the legacy path entirely — never dual-write.
+  // Flag off: captureObservationEvent reports handled:false and the legacy
+  // path below runs byte-identical.
+  const glimmer = await captureObservationEvent({
+    contentSessionId: payload.contentSessionId,
+    toolName: payload.toolName,
+    toolResponse: payload.toolResponse,
+    toolUseId: payload.toolUseId,
+    cwd: payload.cwd,
+    platformSource: payload.platformSource,
+  }, (await glimmerCaptureDeps()) ?? undefined);
+  if (glimmer.handled) {
+    handoff.markHandedOff?.();
+    return { ok: true, status: 'skipped', reason: 'glimmer_capture' };
+  }
   if (isRecursiveMemoryTool(payload.toolName)) {
     return { ok: true, status: 'skipped', reason: 'memory_retrieval' };
   }
@@ -518,9 +568,23 @@ export interface SummarizePayload {
 
 export async function ingestSummarize(
   payload: SummarizePayload,
-  deps: IngestContext = requireIngestContext(),
+  deps: IngestContext | undefined = undefined,
   handoff: IngestHandoff = {},
 ): Promise<SessionIngestOutcome> {
+  // Glimmer (W3): turn-end signal into the RAM accumulator before any legacy
+  // summary write; suppress the legacy summary when on. Deps are resolved
+  // lazily so the Glimmer path never needs the legacy context.
+  const glimmer = await captureSummarizeEvent({
+    contentSessionId: payload.contentSessionId,
+    lastAssistantMessage: payload.lastAssistantMessage,
+    cwd: payload.cwd,
+    platformSource: payload.platformSource,
+  }, (await glimmerCaptureDeps()) ?? undefined);
+  if (glimmer.handled) {
+    handoff.markHandedOff?.();
+    return { status: 'skipped', reason: 'glimmer_capture' };
+  }
+  deps = deps ?? requireIngestContext();
   const { sessionManager, dbManager, eventBroadcaster, ensureGeneratorRunning } = deps;
   const { contentSessionId, platformSource, observedModel, observedBilling } = payload;
 
@@ -645,6 +709,8 @@ export interface SessionEndPayload {
   contentSessionId: string;
   /** Already normalized (normalizePlatformSource). */
   platformSource: string;
+  /** Checkout, when the caller has one (Glimmer project resolution). */
+  cwd?: string;
 }
 
 export interface DeliverablesIngestResult {
@@ -752,9 +818,22 @@ export function ingestDeliverables(
 
 export async function ingestSessionEnd(
   payload: SessionEndPayload,
-  deps: Pick<IngestContext, 'sessionManager' | 'dbManager' | 'completionHandler' | 'hasPendingGeneratorStart'> = requireIngestContext(),
+  deps: Pick<IngestContext, 'sessionManager' | 'dbManager' | 'completionHandler' | 'hasPendingGeneratorStart'> | undefined = undefined,
   handoff: IngestHandoff = {},
 ): Promise<SessionIngestOutcome> {
+  // Glimmer (W4): session-end flush signal into the RAM accumulator before
+  // any legacy session-close work; suppress the legacy path when on. Deps
+  // resolve lazily so the Glimmer path needs no legacy context.
+  const glimmer = await captureSessionEndEvent({
+    contentSessionId: payload.contentSessionId,
+    cwd: payload.cwd,
+    platformSource: payload.platformSource,
+  }, (await glimmerCaptureDeps()) ?? undefined);
+  if (glimmer.handled) {
+    handoff.markHandedOff?.();
+    return { status: 'accepted' };
+  }
+  deps = deps ?? requireIngestContext();
   const store = deps.dbManager.getSessionStore();
   const sessionDbId = store.findSessionDbIdByContentSessionId(payload.contentSessionId, payload.platformSource);
   if (sessionDbId === null) {
@@ -776,6 +855,40 @@ export async function ingestSessionEnd(
   // Wrap-up requested (no provider-bound work follows here).
   handoff.markHandedOff?.();
   return { status: 'accepted' };
+}
+
+export interface UserPromptPayload {
+  contentSessionId: string;
+  prompt?: string;
+  cwd?: string;
+  platformSource?: string;
+}
+
+/**
+ * W1 user-prompt capture (user message with no tool call). When
+ * `GLIMMER_PROJECT_MEMORY` is on this handles the prompt — envelope into the
+ * RAM accumulator, or a counted drop — and the caller must NOT write the
+ * legacy `user_prompts` row (never dual-write). When off it reports
+ * `handled: false` and the legacy session-init path runs unchanged. The
+ * session-init route (SessionRoutes, not owned by this task) should call
+ * this first; until it does, Glimmer user prompts still reach the legacy
+ * write, which is recorded as a gap in the task-4 handoff.
+ */
+export async function ingestUserPrompt(
+  payload: UserPromptPayload,
+  handoff: IngestHandoff = {},
+): Promise<{ handled: boolean; captured: boolean; reason?: string }> {
+  const result = await captureUserPromptEvent({
+    contentSessionId: payload.contentSessionId,
+    prompt: payload.prompt,
+    cwd: payload.cwd,
+    platformSource: payload.platformSource,
+  }, (await glimmerCaptureDeps()) ?? undefined);
+  if (!result.handled) return { handled: false, captured: false, reason: result.reason };
+  handoff.markHandedOff?.();
+  return result.captured
+    ? { handled: true, captured: true }
+    : { handled: true, captured: false, reason: result.reason };
 }
 
 export interface AdvisorCallsPayload {

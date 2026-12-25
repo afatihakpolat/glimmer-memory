@@ -1,7 +1,7 @@
 
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
-import { ingestObservation, ingestSummarize, ingestSessionEnd, logDeletedSessionSkip, type IngestContext } from '../shared.js';
+import { ingestObservation, ingestSummarize, ingestSessionEnd, ingestUserPrompt, logDeletedSessionSkip, type IngestContext } from '../shared.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
@@ -1027,6 +1027,7 @@ export class SessionRoutes extends BaseRouteHandler {
     const outcome = await ingestSessionEnd({
       contentSessionId: req.body.contentSessionId,
       platformSource: this.getPlatformSourceFromRequest(req),
+      cwd: typeof req.body.cwd === 'string' ? req.body.cwd : undefined,
     }, this.ingestDeps());
     res.json({ status: outcome.status });
   });
@@ -1084,6 +1085,27 @@ export class SessionRoutes extends BaseRouteHandler {
       logger.debug('HTTP', 'session-init: skipping a Grok Bot internal helper prompt before session creation', { contentSessionId });
       res.json({ skipped: true, reason: 'internal_system_prompt' });
       return;
+    }
+
+    // Glimmer W1: a real user prompt with no tool call arrives only here.
+    // Capture it into the RAM accumulator BEFORE any legacy
+    // createSDKSession/saveUserPrompt write; handled means suppress every
+    // legacy session/prompt DB write for this init (never dual-write).
+    // sessionDbId 0 / promptNumber 0 signal "no legacy session" — the
+    // OpenCode plugin ignores the init body (workerPost returns void).
+    // Flag off: ingestUserPrompt reports handled:false and the legacy
+    // path below runs unchanged.
+    if (rawPrompt?.trim()) {
+      const glimmer = await ingestUserPrompt({
+        contentSessionId,
+        prompt: rawPrompt,
+        cwd: typeof req.body.cwd === 'string' ? req.body.cwd : undefined,
+        platformSource,
+      });
+      if (glimmer.handled) {
+        res.json({ sessionDbId: 0, promptNumber: 0, skipped: false, glimmer: true, contextInjected: false, status: 'initialized' });
+        return;
+      }
     }
 
     // A host that runs inside another process (the OpenCode plugin) sends only

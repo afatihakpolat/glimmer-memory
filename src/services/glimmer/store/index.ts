@@ -1,0 +1,24 @@
+export { SqliteBrainStore, openSqliteBrainStore } from './sqlite-brain-store.js';
+export type { SqliteBrainStoreOptions } from './sqlite-brain-store.js';
+export { applyBrainMigrations, BRAIN_MIGRATIONS, LATEST_BRAIN_SCHEMA_VERSION } from './schema.js';
+export type { BrainMigration } from './schema.js';
+export { applyBrainStorePragmas, openBrainDatabase, BRAIN_SQLITE_BUSY_TIMEOUT_MS, BRAIN_SQLITE_JOURNAL_SIZE_LIMIT_BYTES } from './connection.js';
+export { validateScope, visibleScopes, isScopeVisible, scopeEquals, selectMostSpecific } from './scope.js';
+export {
+  StoreError,
+  InvalidScopeError,
+  StoreValidationError,
+  NotFoundError,
+  DuplicateError,
+  StaleRevisionError,
+  CrossProjectError,
+  InvalidTransitionError,
+  SupersessionCycleError,
+  DependencyCycleError,
+  IdempotencyConflictError,
+  SchemaNewerThanBinaryError,
+} from './errors.js';
+export type { StoreErrorCode } from './errors.js';
+// Canonical BrainStore types are re-exported from ./types.js (which imports
+// them from ../contracts.js); import them from there to avoid ambiguous
+// re-exports of SqliteBrainStoreOptions.

@@ -129,6 +129,7 @@ import { readProjectModeId } from '../../../../utils/project-mode-file.js';
 import { withGstackTypes } from '../../../context/context-modes.js';
 export { withTypesOf } from '../../../context/context-modes.js';
 import { isValidModeId } from '../../../domain/mode-validation.js';
+import { isGlimmerEnabled } from '../../../glimmer/config.js';
 import { branchHeadBody, parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
 import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../../../shared/conversation-observation-types.js';
 
@@ -477,6 +478,10 @@ export class SearchRoutes extends BaseRouteHandler {
     app.get('/api/context/inject', this.handleContextInject.bind(this));
     app.post('/api/context/semantic', validateBody(semanticContextSchema), this.handleSemanticContext.bind(this));
     app.post('/api/context/rules', validateBody(matchingRulesSchema), this.handleMatchingRules.bind(this));
+    // Glimmer (ask-only): the MCP ask_project tool reaches AskService through
+    // this worker endpoint (the MCP bundle runs under Node and cannot load
+    // the Bun-only BrainStore). Flag off: typed unavailable, no legacy data.
+    app.post('/api/glimmer/ask', this.handleGlimmerAsk.bind(this));
     app.get('/api/onboarding/explainer', this.handleOnboardingExplainer.bind(this));
 
     app.get('/api/timeline/by-query', this.handleGetTimelineByQuery.bind(this));
@@ -742,6 +747,42 @@ export class SearchRoutes extends BaseRouteHandler {
     });
   });
 
+  /** Glimmer ask-only surface for the MCP ask_project tool. Cwd is resolved
+   * server-side by AskService from the request cwd (never from the question);
+   * errors are content-free typed unavailable, never legacy data. */
+  private handleGlimmerAsk = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const unavailable = {
+      status: 'unavailable' as const,
+      answer: 'Project memory is unavailable.',
+      as_of: { checkout: 'unknown', revision: 'unknown' },
+      sources: [],
+      limitations: ['unavailable'],
+    };
+    if (!isGlimmerEnabled()) {
+      res.status(503).json(unavailable);
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const question = typeof body.question === 'string' ? body.question : '';
+    const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd
+      : typeof req.query.cwd === 'string' && req.query.cwd.trim() ? req.query.cwd : process.cwd();
+    const mode = body.mode === 'auto' || body.mode === 'current' || body.mode === 'history' || body.mode === 'investigate'
+      ? body.mode : undefined;
+    try {
+      // Dynamic: the Bun-only BrainStore must not be statically pulled into
+      // Node-launched consumers of this route module.
+      const { getGlimmerRuntime } = await import('../../../glimmer/index.js');
+      const runtime = getGlimmerRuntime();
+      if (!runtime) {
+        res.status(503).json(unavailable);
+        return;
+      }
+      res.json(await runtime.ask({ question, ...(mode ? { mode } : {}) }, cwd));
+    } catch {
+      res.status(503).json(unavailable);
+    }
+  });
+
   private handleGetRecentContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const result = await this.searchManager.getRecentContext(this.searchArgsFromRequest(req));
     res.json(result);
@@ -799,6 +840,12 @@ export class SearchRoutes extends BaseRouteHandler {
   }
 
   private handleContextInject = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    // Glimmer W14: ask-only mode — no legacy context injection, ever.
+    if (isGlimmerEnabled()) {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.send('');
+      return;
+    }
     // `cwd` below is resolved through getProjectContext, which runs `git` in it
     // (findGitRepoRoot), so another browser page must not choose it, even with
     // a no-cors fetch that sends no Origin. Hooks, the CLI and the MCP tool
@@ -1135,6 +1182,11 @@ export class SearchRoutes extends BaseRouteHandler {
   }
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    // Glimmer W14: no semantic injection in ask-only mode.
+    if (isGlimmerEnabled()) {
+      res.json({ context: '', count: 0 });
+      return;
+    }
     const receivedAt = Date.now();
     // Subagent hand-backs arrive as multi-kilobyte <agent-message> reports; the
     // reader searches the report, capped (#7399).
@@ -1423,6 +1475,11 @@ export class SearchRoutes extends BaseRouteHandler {
    * single model call and ask again for the next: nothing is remembered.
    */
   private handleMatchingRules = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    // Glimmer W14: no rules injection in ask-only mode.
+    if (isGlimmerEnabled()) {
+      res.json({ context: '', matchedRuleIds: [] });
+      return;
+    }
     if (isForeignBrowserRead(req)) {
       res.status(403).json({ error: 'Cross-origin rule requests are not allowed.' });
       return;

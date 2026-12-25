@@ -1,0 +1,611 @@
+/**
+ * Glimmer Phase 1 shared contracts — canonical, frozen by board contract #18.
+ *
+ * Owner: task 2 (@contracts-endpoints). Other Phase 1 workers IMPORT from
+ * `../contracts.js`; they never edit this file. Needed changes go through
+ * @coordinator first (see #20/#23). Shapes below follow #18 verbatim where
+ * #18 specifies them; supporting types (record shapes for BrainStore inputs
+ * and results, label tables) are defined here once so the store, capture,
+ * brain, freshness/ask and integration tasks share one definition.
+ *
+ * Phase 2 Step A revision (board decision #4 / contract #5, task 8):
+ * `GlimmerConfig.decision` only — `type` is now `'decisions' | 'generative-llm'`
+ * (the provisional `'http'` stub is retired), with `timeoutMs` and
+ * `functionThreshold` pinned. All other shapes are unchanged; in
+ * particular `schema_revision` stays 1.
+ *
+ * State rules (AGENTS.md / docs/architecture/state-machines.md): every
+ * visible state has ONE definition here — a `as const` list whose derived
+ * union is the type, plus a `Record<State, label>` table. Types, runtime
+ * checks, label tables and tests import these; none re-types the values.
+ * Adding a state fails the typecheck until its label is added.
+ *
+ * No imports: this module is loadable by every Phase 1 surface.
+ */
+
+// ---------------------------------------------------------------------------
+// Envelope / project resolution
+// ---------------------------------------------------------------------------
+
+export const ENVELOPE_SCHEMA_VERSION = 1 as const;
+
+export const ENVELOPE_ACTORS = ['user', 'assistant', 'tool', 'system'] as const;
+export type EnvelopeActor = (typeof ENVELOPE_ACTORS)[number];
+
+export const TOOL_STATUSES = ['success', 'failure', 'unknown'] as const;
+export type ToolStatus = (typeof TOOL_STATUSES)[number];
+
+/**
+ * Ephemeral, client-agnostic capture event. Source actor is preserved:
+ * assistant/quoted text is never relabelled `user`. Inputs stay in bounded
+ * RAM and are discarded on inference outage (observer-lifecycle rules) —
+ * this type is not a persistence shape.
+ */
+export interface EnvelopeEvent {
+  schema: typeof ENVELOPE_SCHEMA_VERSION;
+  event_id: string;
+  project_id: string;
+  checkout_id: string;
+  head: string | null;
+  workspace_revision: number;
+  session_id: string;
+  sequence: number;
+  agent: string;
+  actor: EnvelopeActor;
+  kind: string;
+  /** ISO-8601 timestamp. */
+  observed_at: string;
+  content: string;
+  tool?: {
+    name: string;
+    status?: ToolStatus;
+    tool_use_id?: string;
+  };
+  causal_parent_id?: string;
+}
+
+/** Resolved server-side only (common Git dir = project identity). */
+export interface ProjectResolution {
+  project_id: string;
+  checkout_id: string;
+  root: string;
+  git_common_dir: string | null;
+  branch: string | null;
+  head: string | null;
+  dirty_revision: string;
+}
+
+// ---------------------------------------------------------------------------
+// Scopes, trust, lifecycle
+// ---------------------------------------------------------------------------
+
+export const SCOPE_KINDS = ['global', 'project', 'branch', 'checkout', 'task'] as const;
+export type ScopeKind = (typeof SCOPE_KINDS)[number];
+
+/** `global`: `project_id` is null. Precedence checkout > branch > project > global. */
+export interface ScopeRef {
+  kind: ScopeKind;
+  project_id: string | null;
+  key: string | null;
+}
+
+/** Higher wins for current answers. One definition; stores/ask import it. */
+export const SCOPE_PRECEDENCE: Record<ScopeKind, number> = {
+  checkout: 4,
+  branch: 3,
+  project: 2,
+  task: 1,
+  global: 0,
+};
+
+export function compareScopePrecedence(a: ScopeRef, b: ScopeRef): number {
+  return SCOPE_PRECEDENCE[a.kind] - SCOPE_PRECEDENCE[b.kind];
+}
+
+export const TRUST_TIERS = ['tentative', 'solid', 'confirmed'] as const;
+export type TrustTier = (typeof TRUST_TIERS)[number];
+
+export const TRUST_TIER_LABELS: Record<TrustTier, string> = {
+  tentative: 'Tentative',
+  solid: 'Solid',
+  confirmed: 'Confirmed',
+};
+
+/**
+ * Claim lifecycle. One definition; the store writes it, ask/freshness read
+ * it. No proposed/pending knowledge states (#18).
+ */
+export const LIFECYCLE_STATES = [
+  'active',
+  'superseded',
+  'invalidated',
+  'rejected',
+  'resolved',
+  'archived',
+] as const;
+export type LifecycleState = (typeof LIFECYCLE_STATES)[number];
+
+export const LIFECYCLE_STATE_LABELS: Record<LifecycleState, string> = {
+  active: 'Active',
+  superseded: 'Superseded',
+  invalidated: 'Invalidated',
+  rejected: 'Rejected',
+  resolved: 'Resolved',
+  archived: 'Archived',
+};
+
+// ---------------------------------------------------------------------------
+// Decision endpoint (System-1 head; Phase 1 = generative adapter over LLM)
+// ---------------------------------------------------------------------------
+
+export const DECISION_ACTIONS = ['IGNORE', 'ACCUMULATE', 'PROCESS', 'INVESTIGATE'] as const;
+export type DecisionAction = (typeof DECISION_ACTIONS)[number];
+
+export const DECISION_ACTION_LABELS: Record<DecisionAction, string> = {
+  IGNORE: 'Ignore',
+  ACCUMULATE: 'Accumulate',
+  PROCESS: 'Process',
+  INVESTIGATE: 'Investigate',
+};
+
+export const INFO_FUNCTIONS = [
+  'decision',
+  'requirement',
+  'constraint',
+  'preference',
+  'implementation',
+  'discovery',
+  'correction',
+  'failure',
+  'resolution',
+  'experiment',
+  'procedure',
+  'question',
+  'proposal',
+] as const;
+export type InfoFunction = (typeof INFO_FUNCTIONS)[number];
+
+export interface DecisionRequest {
+  event: EnvelopeEvent;
+  task_context_hint?: string;
+}
+
+export interface DecisionResult {
+  action: DecisionAction;
+  functions: InfoFunction[];
+  scores: Record<string, number>;
+  model: string;
+  schema_revision: number;
+  latency_ms: number;
+}
+
+export const RELATION_KINDS = [
+  'SUPERSEDES',
+  'CONTRADICTS',
+  'SUPPORTS',
+  'DEPENDS_ON',
+  'DERIVED_FROM',
+  'MOTIVATED_BY',
+  'IMPLEMENTS',
+  'RESOLVES',
+  'BLOCKS',
+  'CAUSED_BY',
+  'PART_OF',
+  'ALTERNATIVE_TO',
+] as const;
+export type RelationKind = (typeof RELATION_KINDS)[number];
+
+/** `NONE` is a decision outcome, not a stored relation. */
+export type ClassifiedRelation = RelationKind | 'NONE';
+
+export interface ClassifyRelationInput {
+  source_claim_id: string;
+  candidate_claim_id: string;
+  source_statement?: string;
+  candidate_statement?: string;
+  context_hint?: string;
+  [key: string]: unknown;
+}
+
+export interface ClassifyRelationResult {
+  relation: ClassifiedRelation;
+  confidence: number;
+  rationale?: string;
+  model: string;
+  schema_revision: number;
+  latency_ms: number;
+}
+
+export const ROUTE_KINDS = ['current', 'history', 'investigate'] as const;
+export type RouteKind = (typeof ROUTE_KINDS)[number];
+
+export interface RouteQuestionInput {
+  question: string;
+  mode?: AskMode;
+  scope?: ScopeRef;
+  context_hint?: string;
+}
+
+export interface RouteQuestionResult {
+  route: RouteKind;
+  confidence: number;
+  model: string;
+  schema_revision: number;
+  latency_ms: number;
+}
+
+export interface DecisionEndpoint {
+  classifyEvent(req: DecisionRequest): Promise<DecisionResult>;
+  classifyRelation(input: ClassifyRelationInput): Promise<ClassifyRelationResult>;
+  routeQuestion(input: RouteQuestionInput): Promise<RouteQuestionResult>;
+}
+
+// ---------------------------------------------------------------------------
+// LLM endpoint (OpenAI-compatible, local only)
+// ---------------------------------------------------------------------------
+
+export const LLM_ROLES = ['observer', 'writer', 'verifier', 'researcher', 'decider'] as const;
+export type LlmRole = (typeof LLM_ROLES)[number];
+
+/**
+ * Reasoning-token floors (Phase 0 report section 4): the 8104 endpoint
+ * returns `content: null` when reasoning consumes the whole `max_tokens`
+ * budget. Callers below a floor are raised to it; floors are configurable
+ * via GlimmerConfig.llm.minMaxTokensByRole. Never parse `reasoning_content`.
+ */
+export const DEFAULT_MIN_MAX_TOKENS_BY_ROLE: Record<LlmRole, number> = {
+  decider: 512,
+  observer: 1024,
+  writer: 1024,
+  verifier: 1024,
+  researcher: 1024,
+};
+
+export interface LlmGenerateRequest {
+  role: LlmRole;
+  system: string;
+  user: string;
+  maxTokens: number;
+  temperature?: number;
+}
+
+export interface LlmGenerateResult {
+  text: string;
+  finish_reason: string | null;
+  usage?: unknown;
+  model?: string;
+  latency_ms: number;
+}
+
+export interface LlmEndpoint {
+  generate(req: LlmGenerateRequest): Promise<LlmGenerateResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Embeddings (no endpoint at 8104 in Phase 1 — see endpoints/embeddings.ts)
+// ---------------------------------------------------------------------------
+
+export interface EmbedRequest {
+  texts: string[];
+  model?: string;
+}
+
+export interface EmbedResult {
+  vectors: number[][];
+  model: string;
+  dimensions?: number;
+}
+
+export interface EmbeddingsEndpoint {
+  embed(req: EmbedRequest): Promise<EmbedResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Brain store (SQLite in Phase 1; Postgres only behind this interface later)
+// ---------------------------------------------------------------------------
+
+export interface RegisterProjectInput {
+  root: string;
+  git_common_dir: string | null;
+  project_id?: string;
+  name?: string;
+}
+
+export interface ResolveCheckoutInput {
+  root: string;
+  git_common_dir?: string | null;
+  branch?: string | null;
+  head?: string | null;
+  dirty_revision?: string;
+  project_id?: string;
+}
+
+export interface UpsertCheckoutRevisionInput {
+  project_id: string;
+  checkout_id: string;
+  branch: string | null;
+  head: string | null;
+  dirty_revision: string;
+  workspace_revision: number;
+}
+
+/** A claim as currently selected for an answer. */
+export interface Claim {
+  id: string;
+  version_id: string;
+  revision: number;
+  subject: string;
+  predicate: string;
+  object: string;
+  statement: string;
+  scope: ScopeRef;
+  trust_tier: TrustTier;
+  lifecycle: LifecycleState;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One immutable version of a claim. */
+export interface ClaimVersion {
+  id: string;
+  claim_id: string;
+  revision: number;
+  subject: string;
+  predicate: string;
+  object: string;
+  statement: string;
+  scope: ScopeRef;
+  trust_tier: TrustTier;
+  lifecycle: LifecycleState;
+  superseded_by?: string | null;
+  created_at: string;
+}
+
+export interface Relationship {
+  id: string;
+  relation: RelationKind;
+  source_claim_id: string;
+  target_claim_id: string;
+  source_version_id?: string | null;
+  target_version_id?: string | null;
+  scope: ScopeRef;
+  created_at: string;
+}
+
+export const EVIDENCE_KINDS = ['file', 'commit', 'test', 'statement', 'observation'] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+export interface EvidenceInput {
+  kind: EvidenceKind;
+  locator: string;
+  revision?: string;
+  digest?: string;
+  claim_id?: string;
+  version_id?: string;
+  scope?: ScopeRef;
+  observed_at?: string;
+}
+
+export interface EvidenceRecord {
+  id: string;
+  kind: EvidenceKind;
+  locator: string;
+  revision?: string;
+  digest?: string;
+  claim_id?: string | null;
+  version_id?: string | null;
+  scope?: ScopeRef;
+  observed_at: string;
+}
+
+export interface EligibilityRecord {
+  claim_id: string;
+  version_id?: string;
+  scope: ScopeRef;
+  checked_revision: string;
+  eligible: boolean;
+  reason: string;
+  checked_at: string;
+}
+
+export type SetEligibilityInput = Omit<EligibilityRecord, 'checked_at'> & { checked_at?: string };
+
+export interface CreateClaimInput {
+  subject: string;
+  predicate: string;
+  object: string;
+  statement: string;
+  scope: ScopeRef;
+  trust_tier?: TrustTier;
+  lifecycle?: LifecycleState;
+}
+
+export const MUTATION_OP_KINDS = [
+  'create',
+  'reinforce',
+  'revise',
+  'supersede',
+  'invalidate',
+  'resolve',
+  'link',
+  'archive',
+] as const;
+export type MutationOpKind = (typeof MUTATION_OP_KINDS)[number];
+
+/**
+ * Discriminated mutation operations. A transaction applies all ops
+ * atomically or none; see BrainStore.commitTransaction.
+ */
+export type MutationOp =
+  | { kind: 'create'; claim: CreateClaimInput; evidence?: EvidenceInput[] }
+  | { kind: 'reinforce'; claim_id: string; claim_version?: string; expected_revision?: number; evidence?: EvidenceInput[] }
+  | { kind: 'revise'; claim_id: string; expected_revision: number; claim: Omit<CreateClaimInput, 'scope'> & { scope?: ScopeRef }; evidence?: EvidenceInput[] }
+  | { kind: 'supersede'; claim_id: string; superseded_by_claim_id: string; expected_revision?: number; evidence?: EvidenceInput[] }
+  | { kind: 'invalidate'; claim_id: string; expected_revision?: number; reason?: string; evidence?: EvidenceInput[] }
+  | { kind: 'resolve'; claim_id: string; expected_revision?: number; evidence?: EvidenceInput[] }
+  | { kind: 'link'; source_claim_id: string; target_claim_id: string; relation: RelationKind; source_version_id?: string; target_version_id?: string; evidence?: EvidenceInput[] }
+  | { kind: 'archive'; claim_id: string; expected_revision?: number };
+
+export interface ExpectedRevision {
+  memory_id: string;
+  revision: number;
+}
+
+export interface CommitTransactionInput {
+  idempotency_key: string;
+  expected_revisions: ExpectedRevision[];
+  ops: MutationOp[];
+  actor: string;
+}
+
+/** Alias for callers that name the request after the operation. */
+export type CommitTransactionRequest = CommitTransactionInput;
+
+export interface CommitTransactionResult {
+  committed_op_ids: string[];
+  transaction_id?: string;
+  /** True when `idempotency_key` replayed a prior commit without reapplying. */
+  replayed?: boolean;
+}
+
+export interface ListRelatedQuery {
+  claim_id?: string;
+  subject?: string;
+  predicate?: string;
+  query?: string;
+  limit?: number;
+}
+
+export interface TraversalResult {
+  claims: Claim[];
+  relationships: Relationship[];
+  hops: number;
+}
+
+export interface SearchHit {
+  claim_id: string;
+  version_id: string;
+  revision: number;
+  statement: string;
+  scope: ScopeRef;
+  trust_tier: TrustTier;
+  lifecycle: LifecycleState;
+  score?: number;
+}
+
+export interface BrainStore {
+  registerProject(input: RegisterProjectInput): Promise<ProjectResolution>;
+  resolveCheckout(input: ResolveCheckoutInput): Promise<ProjectResolution>;
+  upsertCheckoutRevision(input: UpsertCheckoutRevisionInput): Promise<ProjectResolution>;
+
+  /**
+   * Atomic all-or-nothing commit: evidence + versions + edges + eligibility
+   * + index jobs in one transaction. Rejects stale `expected_revisions`,
+   * cross-project refs and invalid transitions with typed errors. A
+   * replayed `idempotency_key` returns the prior result without
+   * double-reinforcing.
+   */
+  commitTransaction(input: CommitTransactionInput): Promise<CommitTransactionResult>;
+
+  getClaimCurrent(subject: string, predicate: string, scope: ScopeRef): Promise<Claim | null>;
+  getClaimVersion(id: string): Promise<ClaimVersion | null>;
+  listRelated(scope: ScopeRef, query: string): Promise<Claim[]>;
+  listRelated(scope: ScopeRef, query: ListRelatedQuery): Promise<Claim[]>;
+  traverse(claimIds: string[], hops: number): Promise<TraversalResult>;
+  /** FTS5 + exact identifier match, scope-filtered BEFORE the limit. */
+  searchText(query: string, scopeFilter: ScopeRef, limit: number): Promise<SearchHit[]>;
+  setEligibility(input: SetEligibilityInput): Promise<void>;
+  recordEvidence(input: EvidenceInput): Promise<EvidenceRecord>;
+}
+
+// ---------------------------------------------------------------------------
+// Ask (agent-facing surface; task 6 service, task 7 MCP wiring)
+// ---------------------------------------------------------------------------
+
+export const ASK_MODES = ['auto', 'current', 'history', 'investigate'] as const;
+export type AskMode = (typeof ASK_MODES)[number];
+
+export const ASK_STATUSES = ['answered', 'partial', 'unknown', 'conflict', 'unavailable'] as const;
+export type AskStatus = (typeof ASK_STATUSES)[number];
+
+export const ASK_STATUS_LABELS: Record<AskStatus, string> = {
+  answered: 'Answered',
+  partial: 'Partial',
+  unknown: 'Unknown',
+  conflict: 'Conflict',
+  unavailable: 'Unavailable',
+};
+
+export interface AskRequest {
+  question: string;
+  mode?: AskMode;
+  as_of?: string;
+  max_answer_tokens?: number;
+}
+
+export interface AskSource {
+  id: string;
+  kind: string;
+  locator: string;
+  revision?: string;
+  scope: ScopeRef;
+}
+
+export interface AskAsOf {
+  checkout: string;
+  revision: string;
+}
+
+export interface AskResponse {
+  status: AskStatus;
+  answer: string;
+  as_of: AskAsOf;
+  sources: AskSource[];
+  limitations: string[];
+}
+
+/** Scope/checkout bound server-side, never from question text. */
+export interface AskOperation {
+  ask(request: AskRequest): Promise<AskResponse>;
+}
+
+// ---------------------------------------------------------------------------
+// Configuration (#18 defaults; config.ts loads env overrides)
+// ---------------------------------------------------------------------------
+
+export interface GlimmerConfig {
+  enabled: boolean;
+  dataDir: string;
+  sqlitePath: string;
+  llm: {
+    baseUrl: string;
+    model: string;
+    timeoutMs: number;
+    minMaxTokensByRole: Record<LlmRole, number>;
+  };
+  decision: {
+    /** Phase 2 Step A (decision #4 / contract #5): `'decisions'` is the
+     *  POST /v1/decisions System-1 endpoint; `'generative-llm'` is the
+     *  generative teacher-mode adapter over the LLM endpoint. The
+     *  provisional `'http'` type is retired. */
+    type: 'decisions' | 'generative-llm';
+    /** Decisions endpoint base (no trailing slash); the client appends
+     *  `/decisions`. Present for both types so consumers never need a
+     *  second default; only used when `type === 'decisions'`. */
+    baseUrl?: string;
+    model?: string;
+    timeoutMs: number;
+    /** Predicate probability at/above which an info function is emitted. */
+    functionThreshold: number;
+  };
+  capture: {
+    idleFlushMs: number;
+    hardLifetimeMs: number;
+    maxTaskTokens: number;
+  };
+  ask: {
+    maxRounds: number;
+    maxToolCalls: number;
+    maxGraphHops: number;
+  };
+}

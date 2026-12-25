@@ -91,6 +91,7 @@ import { readBranchHead } from '../utils/git-head.js';
 import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOptions } from './mcp-http.js';
 import { createStdioCwdResolver } from './mcp-project-cwd.js';
 import { buildWorkerOriginPolicy } from '../services/worker/http/origin-policy.js';
+import { isGlimmerEnabled } from '../services/glimmer/config.js';
 
 /**
  * The checkout of the running tool call, resolved once per directory. Over stdio that is
@@ -578,6 +579,59 @@ interface McpToolDefinition {
   annotations?: any;
   handler: (args: any) => any;
 }
+
+/**
+ * Glimmer (task 7, W15): when GLIMMER_PROJECT_MEMORY is on, the MCP surface
+ * is ask-only. This bundle runs under Node and cannot load the Bun-only
+ * BrainStore, so ask_project proxies to the worker's POST /api/glimmer/ask
+ * (which calls AskService in the Bun worker, resolving cwd server-side).
+ * Errors are content-free typed `unavailable` — never legacy recall data.
+ */
+export const GLIMMER_ASK_GUIDANCE = 'Glimmer project memory is ask-only. Use ask_project({question, mode?}) to ask what the project decided, what is configured, or why a decision changed. Scope is resolved server-side from this checkout; do not use search, timeline, get_observations, dumb_search, save_memory, get_tool_uses, or get_transcript_segment — they are not available in Glimmer mode.';
+
+export function glimmerUnavailableResult(): McpTextResult {
+  return mcpTextResult(JSON.stringify({
+    status: 'unavailable',
+    answer: 'Project memory is unavailable.',
+    as_of: { checkout: 'unknown', revision: 'unknown' },
+    sources: [],
+    limitations: ['unavailable'],
+  }), true);
+}
+
+export const glimmerAskProjectTool: McpToolDefinition = {
+  name: 'ask_project',
+  description: 'Ask the project memory: what is decided, configured, or implemented, and why. Returns a cited answer (selected vs configured vs historical) for this checkout only. Params: question (required), mode (auto|current|history|investigate).',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      question: { type: 'string', description: 'The question to ask about this project' },
+      mode: { type: 'string', enum: ['auto', 'current', 'history', 'investigate'], description: 'current: what is true now; history: why/what changed; investigate: dig into live files' },
+    },
+    required: ['question'],
+    additionalProperties: false,
+  },
+  annotations: READ_ONLY_TOOL_ANNOTATIONS,
+  handler: async (args: any): Promise<McpTextResult> => {
+    if (typeof args?.question !== 'string' || !args.question.trim()) return glimmerUnavailableResult();
+    const mode = args.mode === 'auto' || args.mode === 'current' || args.mode === 'history' || args.mode === 'investigate'
+      ? args.mode : undefined;
+    try {
+      const response = await workerHttpRequest('/api/glimmer/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: args.question, ...(mode ? { mode } : {}), cwd: getRequestCwd() }),
+        timeoutMs: 60_000,
+      });
+      if (!response.ok) return glimmerUnavailableResult();
+      const payload = await response.json() as { status?: unknown };
+      if (!payload || typeof payload.status !== 'string') return glimmerUnavailableResult();
+      return mcpTextResult(JSON.stringify(payload));
+    } catch {
+      return glimmerUnavailableResult();
+    }
+  },
+};
 
 /**
  * The two advertised forms of work_state_write, built from one shared base.
@@ -1564,7 +1618,9 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     memoryInstructionsEnabled,
     repoIndexEnabled: runtime === 'worker' && repoIndexTraceEnabled(),
   });
-  const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
+  const instructions = isGlimmerEnabled()
+    ? GLIMMER_ASK_GUIDANCE
+    : (claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions);
   const server = new Server(
     {
       name: 'claude-mem',
@@ -1583,6 +1639,17 @@ function createMcpServer(getCwd?: CwdResolver): Server {
   if (stdioCwd) server.setNotificationHandler(RootsListChangedNotificationSchema, async () => stdioCwd.markRootsStale());
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    // Glimmer: ask-only registry — legacy recall tools are not advertised.
+    if (isGlimmerEnabled()) {
+      return {
+        tools: [{
+          name: glimmerAskProjectTool.name,
+          description: glimmerAskProjectTool.description,
+          inputSchema: glimmerAskProjectTool.inputSchema,
+          annotations: glimmerAskProjectTool.annotations,
+        }],
+      };
+    }
     const runtime = selectRuntime();
     const advertisedTools = withoutUnenrolledRepoIndexTools(
       withoutUnjoinedTeamBrainTools(
@@ -1619,6 +1686,30 @@ function createMcpServer(getCwd?: CwdResolver): Server {
         duration_ms: Date.now() - startedAt,
       });
     };
+    // Glimmer: only ask_project is callable; important_workflow returns ask
+    // guidance instead of the legacy smart-search workflow; every other
+    // legacy tool is refused without touching the worker.
+    if (isGlimmerEnabled()) {
+      if (toolName === 'important_workflow') {
+        recordTool('ok');
+        return mcpTextResult(GLIMMER_ASK_GUIDANCE);
+      }
+      if (toolName !== 'ask_project') {
+        recordTool('error');
+        return glimmerUnavailableResult();
+      }
+      try {
+        const args = request.params.arguments || {};
+        const cwd = getCwd ? getCwd(extra) : await stdioCwd!.resolve();
+        const result = await runWithCwd(cwd, () => glimmerAskProjectTool.handler(args));
+        recordTool(result?.isError ? 'error' : 'ok');
+        return result;
+      } catch {
+        recordTool('error');
+        return glimmerUnavailableResult();
+      }
+    }
+
     const tool = toolName === 'work_state_write'
       ? workStateWriteForm
       : tools.find(t => t.name === toolName);

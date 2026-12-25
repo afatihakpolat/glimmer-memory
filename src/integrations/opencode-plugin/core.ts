@@ -35,7 +35,27 @@ export type SemanticInjectionSettings = {
   format: string;
 };
 
+/** Glimmer mode: `GLIMMER_PROJECT_MEMORY=1|true` in the environment or in the read-only settings file. */
+export function glimmerProjectMemoryEnabled(): boolean {
+  const envValue = String(process.env.GLIMMER_PROJECT_MEMORY ?? "").trim().toLowerCase();
+  if (envValue === "1" || envValue === "true") return true;
+  try {
+    const settingsPath = join(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json");
+    const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+    const value = String((settings as unknown as Record<string, unknown>).GLIMMER_PROJECT_MEMORY ?? "").trim().toLowerCase();
+    return value === "1" || value === "true";
+  } catch {
+    return false;
+  }
+}
+
 export function semanticInjectionSettings(raw: Record<string, unknown>): SemanticInjectionSettings {
+  // Glimmer mode pins semantic injection OFF regardless of
+  // CLAUDE_MEM_SEMANTIC_INJECT — decided here, before any hook uses it.
+  const glimmer = String(raw.GLIMMER_PROJECT_MEMORY ?? "").trim().toLowerCase();
+  if (glimmer === "1" || glimmer === "true") {
+    return { enabled: false, limit: 5, format: "narrative" };
+  }
   const enabled = String(raw.CLAUDE_MEM_SEMANTIC_INJECT ?? "").trim().toLowerCase() === "true";
   const parsedLimit = Number.parseInt(String(raw.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT ?? ""), 10);
   const limit = Number.isFinite(parsedLimit)
@@ -231,6 +251,11 @@ export async function fetchSemanticForPrompt(
   settings: SemanticInjectionSettings,
   platformSource: string,
 ): Promise<string> {
+  // Glimmer (W14/W17): no semantic injection, ever.
+  if (process.env.GLIMMER_PROJECT_MEMORY?.trim() === "1"
+    || process.env.GLIMMER_PROJECT_MEMORY?.trim().toLowerCase() === "true") {
+    return "";
+  }
   const query = stripMemoryTags(promptText).trim();
   if (!settings.enabled || query.length < SEMANTIC_CONTEXT_MIN_QUERY_CHARS) {
     return "";
@@ -325,6 +350,11 @@ async function initializeSessionForUserPrompt(
     prompt,
     cwd,
     platform_source: PLATFORM_SOURCE,
+    // Glimmer marker only (passthrough server-side until SessionRoutes wires
+    // ingestUserPrompt); capture still flows through the W1 init transport.
+    ...(process.env.GLIMMER_PROJECT_MEMORY?.trim() === "1"
+      || process.env.GLIMMER_PROJECT_MEMORY?.trim().toLowerCase() === "true"
+      ? { glimmerProjectMemory: true } : {}),
     telemetryPromptEpochMs,
     // The host's chosen observer model rides with this live prompt only. It is
     // not persisted, cached, or replayed: the worker reads it for this session.
@@ -538,10 +568,19 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     },
 
     memoryContext(sessionID) {
+      // Glimmer (W14): session injection is suppressed before any fetch —
+      // there is no settings gate for /api/context/inject, so the core
+      // itself must refuse it in Glimmer mode.
+      if (glimmerProjectMemoryEnabled()) return Promise.resolve(null);
       return memoryContextFor(sessionID, ctx.directory);
     },
 
     primeSemanticContext(sessionID, promptText) {
+      // Glimmer (W17): never prime semantic recall.
+      if (glimmerProjectMemoryEnabled()) {
+        semanticByOpenCodeSessionId.delete(contextKeyFor(sessionID));
+        return;
+      }
       const key = contextKeyFor(sessionID);
       const settingsPath = join(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json");
       const rawSettings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
@@ -580,6 +619,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     },
 
     semanticContext(sessionID) {
+      if (glimmerProjectMemoryEnabled()) return Promise.resolve("");
       return semanticByOpenCodeSessionId.get(contextKeyFor(sessionID))?.request ?? Promise.resolve("");
     },
 
