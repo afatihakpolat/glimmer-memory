@@ -762,12 +762,22 @@ export class SearchRoutes extends BaseRouteHandler {
       res.status(503).json(unavailable);
       return;
     }
+    // Viewer-origin guard (contract #5): MCP/server callers send no
+    // Origin and pass; a browser page other than this worker's own
+    // viewer is refused, mirroring the other viewer reads.
+    if (isForeignBrowserRead(req, (origin) => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'forbidden' });
+      return;
+    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const question = typeof body.question === 'string' ? body.question : '';
     const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd
       : typeof req.query.cwd === 'string' && req.query.cwd.trim() ? req.query.cwd : process.cwd();
     const mode = body.mode === 'auto' || body.mode === 'current' || body.mode === 'history' || body.mode === 'investigate'
       ? body.mode : undefined;
+    const maxAnswerTokens = typeof body.max_answer_tokens === 'number'
+      && Number.isFinite(body.max_answer_tokens) && body.max_answer_tokens > 0
+      ? body.max_answer_tokens : undefined;
     try {
       // Dynamic: the Bun-only BrainStore must not be statically pulled into
       // Node-launched consumers of this route module.
@@ -777,7 +787,29 @@ export class SearchRoutes extends BaseRouteHandler {
         res.status(503).json(unavailable);
         return;
       }
-      res.json(await runtime.ask({ question, ...(mode ? { mode } : {}) }, cwd));
+      // Dashboard callers name a registered checkout; the root is
+      // resolved ONLY from the store registry (precedence over cwd, so
+      // a browser never invents a path). The cwd path stays for MCP.
+      if (body.checkout_id !== undefined) {
+        if (typeof body.checkout_id !== 'string' || body.checkout_id.trim().length === 0) {
+          res.status(400).json({ error: 'unknown_checkout' });
+          return;
+        }
+        const checkout = await runtime.store.getCheckout(body.checkout_id);
+        if (!checkout) {
+          res.status(400).json({ error: 'unknown_checkout' });
+          return;
+        }
+        res.json(await runtime.ask(
+          { question, ...(mode ? { mode } : {}), ...(maxAnswerTokens !== undefined ? { max_answer_tokens: maxAnswerTokens } : {}) },
+          checkout.root,
+        ));
+        return;
+      }
+      res.json(await runtime.ask(
+        { question, ...(mode ? { mode } : {}), ...(maxAnswerTokens !== undefined ? { max_answer_tokens: maxAnswerTokens } : {}) },
+        cwd,
+      ));
     } catch {
       res.status(503).json(unavailable);
     }

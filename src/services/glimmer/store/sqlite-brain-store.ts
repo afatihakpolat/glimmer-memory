@@ -4,12 +4,25 @@ import {
   EVIDENCE_KINDS,
   LIFECYCLE_STATES,
   RELATION_KINDS,
+  SCOPE_KINDS,
   TRUST_TIERS,
 } from '../contracts.js';
+import type {
+  DashboardCheckoutRecord,
+  DashboardClaimDetail,
+  DashboardClaimFilters,
+  DashboardClaimSummary,
+  DashboardClaimsPage,
+  DashboardProject,
+  DashboardStats,
+  DashboardStore,
+} from '../dashboard/types.js';
 import type {
   BrainStore,
   Claim,
   ClaimVersion,
+  LifecycleState,
+  TrustTier,
   CommitTransactionInput,
   CommitTransactionResult,
   DependencyKind,
@@ -337,7 +350,7 @@ function versionToClaimVersion(version: VersionRow): ClaimVersion {
   };
 }
 
-export class SqliteBrainStore implements BrainStore {
+export class SqliteBrainStore implements BrainStore, DashboardStore {
   readonly db: Database;
   readonly dbPath: string | null;
 
@@ -812,6 +825,333 @@ export class SqliteBrainStore implements BrainStore {
       }
     }
     return hits.slice(0, limit);
+  }
+
+  // ---------------------------------------------------------------------
+  // Dashboard (unit 28, contract #5): read-only operator view. Exact
+  // matches on the stored `memories` header — never `visibleScopes`.
+  // `q` is an FTS5 `memories_fts` match restricted to current versions
+  // and intersected with every other filter; `predicate` is a
+  // case-insensitive LIKE substring. Ordering is pinned:
+  // `updated_at DESC, memory_id ASC`.
+  // ---------------------------------------------------------------------
+
+  async listClaimsPage(
+    filters: DashboardClaimFilters = {},
+    limit: number,
+    offset: number,
+    embeddingModel?: string,
+  ): Promise<DashboardClaimsPage> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new StoreValidationError('limit must be an integer between 1 and 100');
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new StoreValidationError('offset must be a non-negative integer');
+    }
+    if (filters.scopeKind !== undefined && !SCOPE_KINDS.includes(filters.scopeKind)) {
+      throw new StoreValidationError(`invalid scopeKind: ${String(filters.scopeKind)}`);
+    }
+    if (filters.trust !== undefined && !TRUST_TIERS.includes(filters.trust)) {
+      throw new StoreValidationError(`invalid trust: ${String(filters.trust)}`);
+    }
+    if (filters.lifecycle !== undefined && !LIFECYCLE_STATES.includes(filters.lifecycle)) {
+      throw new StoreValidationError(`invalid lifecycle: ${String(filters.lifecycle)}`);
+    }
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filters.scopeKind !== undefined) {
+      clauses.push('m.scope_kind = ?');
+      params.push(filters.scopeKind);
+    }
+    if (filters.projectId !== undefined) {
+      if (typeof filters.projectId !== 'string' || filters.projectId.length === 0) {
+        throw new StoreValidationError('projectId must be a non-empty string');
+      }
+      clauses.push('m.project_id = ?');
+      params.push(filters.projectId);
+    }
+    if (filters.scopeKey !== undefined) {
+      if (typeof filters.scopeKey !== 'string' || filters.scopeKey.length === 0) {
+        throw new StoreValidationError('scopeKey must be a non-empty string');
+      }
+      clauses.push('m.scope_key = ?');
+      params.push(filters.scopeKey);
+    }
+    if (filters.trust !== undefined) {
+      clauses.push('m.trust_tier = ?');
+      params.push(filters.trust);
+    }
+    if (filters.lifecycle !== undefined) {
+      clauses.push('m.lifecycle_state = ?');
+      params.push(filters.lifecycle);
+    }
+    if (filters.predicate !== undefined && filters.predicate.trim().length > 0) {
+      const escaped = filters.predicate.toLowerCase().replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+      clauses.push(`LOWER(m.predicate) LIKE ? ESCAPE '\\'`);
+      params.push(`%${escaped}%`);
+    }
+    if (filters.q !== undefined && filters.q.trim().length > 0) {
+      const tokens = filters.q.split(/[^A-Za-z0-9_-]+/).filter(Boolean);
+      if (tokens.length === 0) return { claims: [], total: 0 };
+      const matchExpr = tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(' OR ');
+      const ftsRows = this.db
+        .prepare('SELECT version_id FROM memories_fts WHERE memories_fts MATCH ?')
+        .all(matchExpr) as { version_id: string }[];
+      if (ftsRows.length === 0) return { claims: [], total: 0 };
+      clauses.push(`m.current_version_id IN (${ftsRows.map(() => '?').join(', ')})`);
+      params.push(...ftsRows.map((r) => r.version_id));
+    }
+    const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
+    const fromJoin = 'FROM memories m JOIN memory_versions v ON v.version_id = m.current_version_id';
+    const totalRow = this.db
+      .prepare(`SELECT COUNT(*) AS n ${fromJoin}${where}`)
+      .get(...params) as { n: number };
+    const rows = this.db
+      .prepare(
+        `SELECT m.memory_id, m.project_id, m.scope_kind, m.scope_key, m.subject, m.predicate, m.object,
+                m.current_version_id, m.current_revision, m.lifecycle_state, m.trust_tier,
+                m.reinforcement_count, m.created_at, m.updated_at,
+                v.statement AS statement, v.object AS v_object
+         ${fromJoin}${where}
+         ORDER BY m.updated_at DESC, m.memory_id ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset) as (MemoryRow & { statement: string; v_object: string })[];
+    const embeddingByVersion = this.dashboardEmbeddingsFor(rows.map((r) => r.current_version_id as string), embeddingModel);
+    return {
+      claims: rows.map((r) => ({
+        claim_id: r.memory_id,
+        current_version_id: r.current_version_id as string,
+        subject: r.subject,
+        predicate: r.predicate,
+        value: r.v_object,
+        statement: r.statement,
+        trust_tier: r.trust_tier as DashboardClaimSummary['trust_tier'],
+        lifecycle: r.lifecycle_state as DashboardClaimSummary['lifecycle'],
+        scope_kind: r.scope_kind as DashboardClaimSummary['scope_kind'],
+        project_id: r.project_id,
+        scope_key: r.scope_key,
+        updated_at: r.updated_at,
+        has_embedding: embeddingByVersion.has(r.current_version_id as string),
+        embedding_model: embeddingByVersion.get(r.current_version_id as string) ?? null,
+      })),
+      total: totalRow.n,
+    };
+  }
+
+  async getClaimDetail(claimId: string): Promise<DashboardClaimDetail | null> {
+    const memory = this.loadMemory(requireNonEmpty(claimId, 'claim_id'));
+    if (!memory?.current_version_id) return null;
+    const current = this.loadVersion(memory.current_version_id);
+    if (!current) return null;
+    const versionRows = this.db
+      .prepare('SELECT * FROM memory_versions WHERE memory_id = ? ORDER BY revision ASC, version_id ASC')
+      .all(memory.memory_id) as VersionRow[];
+    const versionIds = versionRows.map((v) => v.version_id);
+    const evidenceRows = this.db
+      .prepare(
+        `SELECT * FROM evidence
+         WHERE claim_id = ? OR version_id IN (${versionIds.map(() => '?').join(', ')})
+         ORDER BY observed_at ASC, evidence_id ASC`,
+      )
+      .all(memory.memory_id, ...versionIds) as EvidenceRow[];
+    const relationRows = this.db
+      .prepare(
+        'SELECT * FROM relationships WHERE source_claim_id = ? OR target_claim_id = ? ORDER BY created_at ASC, relationship_id ASC',
+      )
+      .all(memory.memory_id, memory.memory_id) as RelationshipRow[];
+    // Self-claim edges (the `revise` SUPERSEDES version link) are version
+    // history, already shown in `versions`; detail relations are to
+    // other claims only.
+    const relations = relationRows.filter((rel) => rel.source_claim_id !== rel.target_claim_id).flatMap((rel) => {
+      const direction: 'out' | 'in' = rel.source_claim_id === memory.memory_id ? 'out' : 'in';
+      const otherClaimId = direction === 'out' ? rel.target_claim_id : rel.source_claim_id;
+      const otherMemory = this.loadMemory(otherClaimId);
+      const otherCurrent = otherMemory?.current_version_id ? this.loadVersion(otherMemory.current_version_id) : null;
+      const fallbackVersion = this.loadVersion(direction === 'out' ? rel.target_version_id : rel.source_version_id);
+      const other = otherCurrent ?? fallbackVersion;
+      if (!other) return [];
+      return [{
+        relation_id: rel.relationship_id,
+        kind: rel.relation,
+        direction,
+        other_claim_id: otherClaimId,
+        other_subject: other.subject,
+        other_statement: other.statement,
+      }];
+    });
+    const dependencyRows = this.db
+      .prepare(
+        'SELECT * FROM file_dependencies WHERE claim_id = ? ORDER BY created_at ASC, path ASC, dependency_kind ASC',
+      )
+      .all(memory.memory_id) as FileDependencyRow[];
+    const eligibilityRows = this.db
+      .prepare(
+        'SELECT * FROM eligibility WHERE claim_id = ? ORDER BY checked_at ASC, scope_kind ASC, scope_key ASC, checked_revision ASC',
+      )
+      .all(memory.memory_id) as EligibilityRow[];
+    const embeddingByVersion = this.dashboardEmbeddingsFor([current.version_id], undefined);
+    return {
+      claim: {
+        claim_id: memory.memory_id,
+        current_version_id: current.version_id,
+        subject: memory.subject,
+        predicate: memory.predicate,
+        value: current.object,
+        statement: current.statement,
+        trust_tier: memory.trust_tier as DashboardClaimSummary['trust_tier'],
+        lifecycle: memory.lifecycle_state as DashboardClaimSummary['lifecycle'],
+        scope_kind: memory.scope_kind as DashboardClaimSummary['scope_kind'],
+        project_id: memory.project_id,
+        scope_key: memory.scope_key,
+        updated_at: memory.updated_at,
+        has_embedding: embeddingByVersion.has(current.version_id),
+        embedding_model: embeddingByVersion.get(current.version_id) ?? null,
+        created_at: memory.created_at,
+      },
+      versions: versionRows.map((v) => ({
+        version_id: v.version_id,
+        revision: v.revision,
+        statement: v.statement,
+        value: v.object,
+        trust_tier: v.trust_tier as DashboardClaimSummary['trust_tier'],
+        lifecycle: v.lifecycle_state as DashboardClaimSummary['lifecycle'],
+        recorded_at: v.recorded_at,
+        effective_from: v.effective_from,
+        effective_to: v.effective_to,
+      })),
+      evidence: evidenceRows.map((e) => ({
+        evidence_id: e.evidence_id,
+        kind: e.kind,
+        locator: e.locator,
+        digest: e.digest,
+        actor: e.actor,
+        observed_at: e.observed_at,
+      })),
+      relations,
+      dependencies: dependencyRows.map((d) => ({
+        path: d.path,
+        fingerprint: d.fingerprint,
+        dependency_kind: d.dependency_kind,
+        symbol: d.symbol,
+        config_key: d.config_key,
+      })),
+      eligibility: eligibilityRows.map((e) => ({
+        scope_kind: e.scope_kind as DashboardClaimSummary['scope_kind'],
+        scope_key: e.scope_key,
+        eligible: e.eligible === 1,
+        checked_revision: e.checked_revision,
+        // Store stores a free-text reason; no reason-code enum exists.
+        reason_code: e.reason,
+        checked_at: e.checked_at,
+      })),
+    };
+  }
+
+  async getStats(model?: string | null): Promise<DashboardStats> {
+    const byScopeKind = Object.fromEntries(SCOPE_KINDS.map((k) => [k, 0])) as Record<string, number>;
+    for (const row of this.db.prepare('SELECT scope_kind, COUNT(*) AS n FROM memories GROUP BY scope_kind').all() as { scope_kind: string; n: number }[]) {
+      if (row.scope_kind in byScopeKind) byScopeKind[row.scope_kind] = row.n;
+    }
+    const byTrust = Object.fromEntries(TRUST_TIERS.map((k) => [k, 0])) as DashboardStats['claims']['by_trust'];
+    for (const row of this.db.prepare('SELECT trust_tier, COUNT(*) AS n FROM memories GROUP BY trust_tier').all() as { trust_tier: string; n: number }[]) {
+      if (row.trust_tier in byTrust) byTrust[row.trust_tier as TrustTier] = row.n;
+    }
+    const byLifecycle = Object.fromEntries(LIFECYCLE_STATES.map((k) => [k, 0])) as DashboardStats['claims']['by_lifecycle'];
+    for (const row of this.db.prepare('SELECT lifecycle_state, COUNT(*) AS n FROM memories GROUP BY lifecycle_state').all() as { lifecycle_state: string; n: number }[]) {
+      if (row.lifecycle_state in byLifecycle) byLifecycle[row.lifecycle_state as LifecycleState] = row.n;
+    }
+    const totalRow = this.db.prepare('SELECT COUNT(*) AS n FROM memories').get() as { n: number };
+    const currentRow = this.db.prepare('SELECT COUNT(*) AS n FROM memories WHERE current_version_id IS NOT NULL').get() as { n: number };
+    const requestedModel = typeof model === 'string' && model.length > 0 ? model : null;
+    const latestModelRow = requestedModel
+      ? null
+      : (this.db.prepare('SELECT model FROM embeddings ORDER BY created_at DESC, model ASC LIMIT 1').get() as { model: string } | null);
+    const resolvedModel = requestedModel ?? latestModelRow?.model ?? null;
+    let covered = 0;
+    if (resolvedModel) {
+      const coveredRow = this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT m.current_version_id) AS n
+           FROM memories m JOIN embeddings e ON e.version_id = m.current_version_id AND e.model = ?
+           WHERE m.current_version_id IS NOT NULL`,
+        )
+        .get(resolvedModel) as { n: number };
+      covered = coveredRow.n;
+    }
+    const staleRow = this.db.prepare(
+      `SELECT COUNT(*) AS n FROM (
+         SELECT e.version_id, e.eligible,
+                ROW_NUMBER() OVER (PARTITION BY e.version_id ORDER BY e.checked_at DESC, e.rowid DESC) AS rn
+         FROM eligibility e
+         JOIN memories m ON m.current_version_id = e.version_id
+       ) WHERE rn = 1 AND eligible = 0`,
+    ).get() as { n: number };
+    return {
+      claims: { total: totalRow.n, by_scope_kind: byScopeKind, by_trust: byTrust, by_lifecycle: byLifecycle },
+      projects: await this.listScopes(),
+      embeddings: { model: resolvedModel, covered, missing: Math.max(0, currentRow.n - covered) },
+      stale: { ineligible_current: staleRow.n },
+      // Decision counters are runtime-level, not stored; the route fills this.
+      decisions: null,
+    };
+  }
+
+  async listScopes(): Promise<DashboardProject[]> {
+    // rowid = insertion order (created_at ties at ms resolution, as in
+    // getPrimaryCheckoutId); registry order is registration order.
+    const projectRows = this.db
+      .prepare('SELECT * FROM projects ORDER BY rowid ASC')
+      .all() as ProjectRow[];
+    return projectRows.map((project) => ({
+      project_id: project.project_id,
+      root: project.root,
+      checkouts: (this.db
+        .prepare('SELECT * FROM checkouts WHERE project_id = ? ORDER BY rowid ASC')
+        .all(project.project_id) as CheckoutRow[]).map((c) => ({
+        checkout_id: c.checkout_id,
+        root: c.root,
+        branch: c.branch,
+        head: c.head,
+        dirty_revision: c.dirty_revision,
+      })),
+    }));
+  }
+
+  async getCheckout(checkoutId: string): Promise<DashboardCheckoutRecord | null> {
+    const row = this.db
+      .prepare('SELECT * FROM checkouts WHERE checkout_id = ?')
+      .get(requireNonEmpty(checkoutId, 'checkout_id')) as CheckoutRow | null;
+    if (!row) return null;
+    return {
+      checkout_id: row.checkout_id,
+      project_id: row.project_id,
+      root: row.root,
+      branch: row.branch,
+      head: row.head,
+      dirty_revision: row.dirty_revision,
+    };
+  }
+
+  /** First embedding (newest `created_at`, then `model` ASC) per version. */
+  private dashboardEmbeddingsFor(
+    versionIds: readonly string[],
+    model?: string,
+  ): Map<string, string> {
+    const out = new Map<string, string>();
+    if (versionIds.length === 0) return out;
+    const rows = this.db
+      .prepare(
+        `SELECT version_id, model FROM embeddings
+         WHERE version_id IN (${versionIds.map(() => '?').join(', ')})
+           ${model ? 'AND model = ?' : ''}
+         ORDER BY created_at DESC, model ASC`,
+      )
+      .all(...versionIds, ...(model ? [model] : [])) as { version_id: string; model: string }[];
+    for (const row of rows) {
+      if (!out.has(row.version_id)) out.set(row.version_id, row.model);
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------

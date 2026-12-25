@@ -240,6 +240,8 @@ import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { TopOfMindRoutes } from './worker/http/routes/TopOfMindRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
+import { GlimmerRoutes } from './worker/http/routes/GlimmerRoutes.js';
+import { isGlimmerEnabled } from './glimmer/config.js';
 import { HarnessCaptureRoutes } from './worker/http/routes/HarnessCaptureRoutes.js';
 import { ObserverUsageRoutes } from './worker/http/routes/ObserverUsageRoutes.js';
 import { SettingsRoutes } from './worker/http/routes/SettingsRoutes.js';
@@ -524,6 +526,9 @@ export class WorkerService implements WorkerRef {
       initPhaseSource: this.initPhaseTracker,
       getMcpReady: () => this.mcpReady,
       memorySearch: true,
+      // Boot-time capability bit (contract #5): pure env check, creates
+      // no Glimmer runtime/DB/dir; restart to change.
+      glimmerProjectMemory: isGlimmerEnabled(process.env),
       getDependencyHealth: () => snapshotDependencyHealth(),
       getMeaningSearchStatus: () => this.searchRoutes?.getMeaningSearchStatus(),
       onShutdown: (reason) => this.shutdown(reason ?? 'stop'),
@@ -1608,6 +1613,9 @@ export class WorkerService implements WorkerRef {
       });
       this.searchRoutes = new SearchRoutes(searchManager, this.contextCacheService, this.syncClient, contextReader, this.publicViewerUrl);
       this.server.registerRoutes(this.searchRoutes);
+      // Glimmer dashboard data routes (unit 28): flag-gated inside the
+      // handler via a pure env peek, so registering is side-effect free.
+      this.server.registerRoutes(new GlimmerRoutes(this.publicViewerUrl));
       this.contextCacheService.start();
       logger.info('WORKER', 'SearchManager initialized and search routes registered');
 

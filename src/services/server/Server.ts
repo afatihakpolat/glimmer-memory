@@ -134,6 +134,13 @@ export interface ServerOptions {
   workerPath: string;
   runtime?: string;
   memorySearch?: true;
+  /**
+   * Glimmer Project Memory capability for GET /api/health
+   * `capabilities.glimmerProjectMemory` (contract #5). Set once at boot
+   * from the env flag; absent (server runtime/tests) omits the field.
+   * Pure check only — probing must never create a runtime/DB/dir.
+   */
+  glimmerProjectMemory?: boolean;
   getAiStatus: () => AiStatus;
   getDependencyHealth?: () => DependencyHealthSnapshot;
   getMeaningSearchStatus?: () => Promise<MeaningSearchStatus> | undefined;
@@ -551,10 +558,15 @@ export class Server {
       const glimmerCounters = this.options.getGlimmerCounters
         ? await this.options.getGlimmerCounters()
         : undefined;
+      const capabilities: Record<string, unknown> = {};
+      if (this.options.memorySearch) Object.assign(capabilities, MEMORY_SEARCH_CAPABILITY);
+      if (this.options.glimmerProjectMemory !== undefined) {
+        capabilities.glimmerProjectMemory = this.options.glimmerProjectMemory;
+      }
       res.status(queueDegraded ? 503 : 200).json({
         status: queueDegraded ? 'degraded' : 'ok',
         ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
-        ...(this.options.memorySearch ? { capabilities: MEMORY_SEARCH_CAPABILITY } : {}),
+        ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
         version: BUILT_IN_VERSION,
         uptime: getUptimeSeconds(this.startTime),
         managed: process.env.CLAUDE_MEM_MANAGED === 'true',
